@@ -1,0 +1,799 @@
+use super::{Manifest, valid_tool_name};
+use jarvis_plugin_sdk::process::{API, read_frame, rpc::{self, Peer}, write_frame};
+use serde_json::{Map, Value, json};
+use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use tokio::{
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{mpsc, oneshot, watch},
+    time::Instant,
+};
+
+const CALL_QUEUE: usize = 16;
+const MAX_RESTARTS: u32 = 3;
+
+struct Call {
+    method: String,
+    params: Value,
+    deadline: Instant,
+    reply: Option<oneshot::Sender<Result<Value, String>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProcessState {
+    Running,
+    Restarting,
+    Stopped,
+}
+
+enum Exit {
+    Stop,
+    Cancelled,
+    Failed(String),
+}
+
+/// Плагин запускается в своей группе процессов: вместе с ним заканчивается всё, что он запустил
+/// (плееры, помощники). Иначе после отключения или удаления они остаются занимать память колонки.
+pub(super) struct Group(Option<u32>);
+
+impl Group {
+    pub(super) fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn()?;
+        let group = Self(child.id());
+        Ok((child, group))
+    }
+
+    pub(super) fn kill(&mut self) {
+        let _pid = self.0.take();
+        #[cfg(unix)]
+        if let Some(pid) = _pid.filter(|pid| *pid > 1) {
+            unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+struct ChildProcess {
+    group: Group,
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+}
+
+impl ChildProcess {
+    async fn launch(
+        exe: &Path,
+        data: &Path,
+        info: Value,
+        settings: Map<String, Value>,
+    ) -> Result<(Self, Value), String> {
+        let (mut child, group) = Group::spawn(
+            Command::new(exe)
+                .current_dir(data)
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .kill_on_drop(true),
+        )
+        .map_err(|e| format!("Не удалось запустить Rust-плагин: {e}"))?;
+        let mut input = child.stdin.take().ok_or("Нет stdin плагина")?;
+        let mut output = child.stdout.take().ok_or("Нет stdout плагина")?;
+        let init = tokio::time::timeout(
+            Duration::from_secs(5),
+            exchange(
+                &mut input,
+                &mut output,
+                "init",
+                json!({"api":API,"info":info,"settings":settings}),
+            ),
+        )
+        .await
+        .map_err(|_| "Rust-плагин не подтвердил запуск")???;
+        if init["api"] != API {
+            return Err("Rust-плагин подтвердил другую версию протокола".into());
+        }
+        Ok((
+            Self {
+                group,
+                child,
+                input,
+                output,
+            },
+            init,
+        ))
+    }
+
+    async fn serve(
+        &mut self,
+        calls: &mut mpsc::Receiver<Call>,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Exit {
+        loop {
+            let call = tokio::select! {
+                biased;
+                _ = stop.changed() => {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                        let _ = write_frame(&mut self.input, &json!({"method":"shutdown"})).await;
+                        let _ = self.child.wait().await;
+                    }).await;
+                    return Exit::Stop;
+                }
+                status = self.child.wait() => return Exit::Failed(format!("Плагин завершился: {status:?}")),
+                call = calls.recv() => match call { Some(call) => call, None => return Exit::Stop },
+            };
+            if call.deadline <= Instant::now()
+                || call.reply.as_ref().is_some_and(oneshot::Sender::is_closed)
+            {
+                continue;
+            }
+            let Call {
+                method,
+                params,
+                deadline,
+                mut reply,
+            } = call;
+            let cancellable = method == "music"
+                && crate::music::call_timeout_secs(params["op"].as_str().unwrap_or_default()).1
+                && params["op"] != "enqueue";
+            let abandoned = async {
+                match &mut reply {
+                    Some(reply) => reply.closed().await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _ = stop.changed() => return Exit::Stop,
+                _ = tokio::time::sleep_until(deadline) => Err("Rust-плагин не ответил вовремя".into()),
+                _ = abandoned, if cancellable => return Exit::Cancelled,
+                result = exchange(&mut self.input, &mut self.output, &method, params) => result,
+            };
+            let failure = result.as_ref().err().cloned();
+            if let Some(reply) = reply {
+                let _ = reply.send(result.and_then(|value| value));
+            }
+            if let Some(reason) = failure {
+                return Exit::Failed(reason);
+            }
+        }
+    }
+}
+
+async fn exchange(
+    input: &mut ChildStdin,
+    output: &mut ChildStdout,
+    method: &str,
+    params: Value,
+) -> Result<Result<Value, String>, String> {
+    write_frame(input, &json!({"method": method, "params": params}))
+        .await
+        .map_err(|e| e.to_string())?;
+    let reply = read_frame(output).await.map_err(|e| e.to_string())?;
+    if let Some(error) = reply["error"].as_str() {
+        return Ok(Err(super::clip(error, 300)));
+    }
+    reply
+        .get("result")
+        .cloned()
+        .map(Ok)
+        .ok_or("Неверный ответ Rust-плагина".into())
+}
+
+fn valid_tools(init: &Value) -> Vec<Value> {
+    init["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|tool| {
+            tool["type"] == "function"
+                && tool["name"].as_str().is_some_and(valid_tool_name)
+                && tool["parameters"].is_object()
+        })
+        .take(64)
+        .cloned()
+        .collect()
+}
+
+/// Запуск плагина api 2: процесс, двусторонний канал и рукопожатие `init`.
+async fn launch_rpc(
+    exe: &Path,
+    data: &Path,
+    manifest: &Manifest,
+    host: std::sync::Weak<super::Host>,
+    info: Value,
+    settings: Map<String, Value>,
+) -> Result<(Child, Group, Peer, Value), String> {
+    let (mut child, group) = Group::spawn(
+        Command::new(exe)
+            .current_dir(data)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true),
+    )
+    .map_err(|e| format!("Не удалось запустить Rust-плагин: {e}"))?;
+    let input = child.stdin.take().ok_or("Нет stdin плагина")?;
+    let output = child.stdout.take().ok_or("Нет stdout плагина")?;
+    let m = manifest.clone();
+    let output_stream = Arc::new(tokio::sync::Mutex::new(None));
+    let peer = Peer::open(
+        output,
+        input,
+        Box::new(move |_, method, params| {
+            let (host, m, output_stream) = (host.clone(), m.clone(), output_stream.clone());
+            Box::pin(async move {
+                let host = host.upgrade().ok_or("Ядро завершилось")?;
+                host.plugin_rpc_with_pcm(&m, Some(&output_stream), &method, params).await
+            })
+        }),
+    );
+    let init = peer
+        .call(
+            "init",
+            json!({"api": RPC_API, "id": manifest.id, "info": info, "settings": settings}),
+            Duration::from_secs(5),
+        )
+        .await;
+    match init {
+        Ok(init) if init["api"] == RPC_API => Ok((child, group, peer, init)),
+        other => {
+            peer.close();
+            let _ = child.kill().await;
+            Err(other.err().unwrap_or_else(|| "Rust-плагин подтвердил другую версию протокола".into()))
+        }
+    }
+}
+
+pub fn check_binary(bytes: &[u8], arch: &str) -> Result<(), String> {
+    let elf = match arch {
+        "arm64" => (2, 183),
+        "armv7" => (1, 40),
+        "x86_64" => (2, 62),
+        _ => return Err("Архитектура Rust-плагина не поддерживается".into()),
+    };
+    if bytes.len() < 20
+        || !bytes.starts_with(b"\x7fELF")
+        || bytes[5] != 1
+        || (bytes[4], u16::from_le_bytes([bytes[18], bytes[19]])) != elf
+    {
+        return Err("Исполняемый файл Rust-плагина не подходит для этой архитектуры".into());
+    }
+    Ok(())
+}
+
+/// Протокол 2: двусторонний RPC, плагин сам зовёт ядро (`plugins.call`, `realtime.event`…).
+pub const RPC_API: u64 = rpc::PROTOCOL;
+
+type Link = Arc<std::sync::Mutex<Option<Peer>>>;
+
+pub struct Process {
+    tx: mpsc::Sender<Call>,
+    /// Есть у плагинов api 2: текущее соединение (меняется при перезапуске).
+    rpc: Option<Link>,
+    runtime: tokio::runtime::Handle,
+    stop: watch::Sender<bool>,
+    running: watch::Receiver<ProcessState>,
+    tools: Vec<Value>,
+    chat: bool,
+    stt: bool,
+    tts: bool,
+    music: bool,
+    events: bool,
+}
+
+impl Process {
+    pub async fn start(
+        manifest: &Manifest,
+        dir: &Path,
+        host: std::sync::Weak<super::Host>,
+        info: Value,
+        settings: Map<String, Value>,
+    ) -> Result<Arc<Self>, String> {
+        let exe = dir.join(&manifest.main);
+        if !exe.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+            return Err("Исполняемый файл Rust-плагина отсутствует".into());
+        }
+        let exe = exe.canonicalize().map_err(|e| e.to_string())?;
+        let data = dir.join("data");
+        tokio::fs::create_dir_all(&data)
+            .await
+            .map_err(|e| e.to_string())?;
+        if manifest.api == RPC_API as i64 {
+            return Self::start_rpc(manifest, exe, data, host, info, settings).await;
+        }
+        let (mut child, init) = ChildProcess::launch(&exe, &data, info, settings).await?;
+        let tools = valid_tools(&init);
+        let (tx, mut calls) = mpsc::channel::<Call>(CALL_QUEUE);
+        let (stop, mut stopped) = watch::channel(false);
+        let (alive, running) = watch::channel(ProcessState::Running);
+        let exit_manifest = manifest.clone();
+        tokio::spawn(async move {
+            let id = &exit_manifest.id;
+            let mut attempts = 0;
+            'supervise: loop {
+                let started = Instant::now();
+                let exit = child.serve(&mut calls, &mut stopped).await;
+                let _ = child.child.kill().await;
+                child.group.kill();
+                if matches!(exit, Exit::Stop) {
+                    break;
+                }
+                if let Some(host) = host.upgrade()
+                    && (exit_manifest.provides("music") || exit_manifest.provides("youtube"))
+                {
+                    (host.hooks.event)(&exit_manifest, "exit", Value::Null);
+                }
+                let mut delay = Duration::ZERO;
+                if started.elapsed() >= Duration::from_secs(60) {
+                    attempts = 0;
+                }
+                if let Exit::Failed(reason) = exit {
+                    log::warn!("плагины: {id}: {reason}");
+                    delay = Duration::from_secs(1 << attempts);
+                }
+                alive.send_replace(ProcessState::Restarting);
+                loop {
+                    if *stopped.borrow() || attempts >= MAX_RESTARTS {
+                        break 'supervise;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = stopped.changed() => break 'supervise,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    let Some(owner) = host.upgrade() else {
+                        break 'supervise;
+                    };
+                    let settings = owner.inner.lock().unwrap().settings_of(id);
+                    let info = (owner.hooks.info)();
+                    drop(owner);
+                    match tokio::select! {
+                        biased;
+                        _ = stopped.changed() => break 'supervise,
+                        result = ChildProcess::launch(&exe, &data, info, settings) => result,
+                    } {
+                        Ok((next, _)) => {
+                            if !delay.is_zero() {
+                                attempts += 1;
+                            }
+                            child = next;
+                            alive.send_replace(ProcessState::Running);
+                            break;
+                        }
+                        Err(error) => {
+                            log::warn!("плагины: {id}: перезапуск не удался: {error}");
+                            attempts += 1;
+                            delay = Duration::from_secs(1 << attempts);
+                        }
+                    }
+                }
+            }
+            alive.send_replace(ProcessState::Stopped);
+        });
+        Ok(Arc::new(Self {
+            tx,
+            rpc: None,
+            runtime: tokio::runtime::Handle::current(),
+            stop,
+            running,
+            tools,
+            chat: manifest.provides("llm"),
+            stt: manifest.provides("stt"),
+            tts: manifest.provides("tts"),
+            music: manifest.provides("music"),
+            events: manifest.provides("events")
+                || manifest.permissions.iter().any(|p| p == "events"),
+        }))
+    }
+
+    async fn start_rpc(
+        manifest: &Manifest,
+        exe: std::path::PathBuf,
+        data: std::path::PathBuf,
+        host: std::sync::Weak<super::Host>,
+        info: Value,
+        settings: Map<String, Value>,
+    ) -> Result<Arc<Self>, String> {
+        let (mut child, mut group, peer, init) = launch_rpc(&exe, &data, manifest, host.clone(), info, settings).await?;
+        let tools = valid_tools(&init);
+        let link: Link = Arc::new(std::sync::Mutex::new(Some(peer.clone())));
+        let (tx, _) = mpsc::channel::<Call>(1);
+        let (stop, mut stopped) = watch::channel(false);
+        let (alive, running) = watch::channel(ProcessState::Running);
+        let (m, supervised) = (manifest.clone(), link.clone());
+        tokio::spawn(async move {
+            let id = &m.id;
+            let mut peer = peer;
+            let mut attempts = 0;
+            'supervise: loop {
+                let started = Instant::now();
+                let stop_requested = tokio::select! {
+                    biased;
+                    _ = stopped.changed() => true,
+                    status = child.wait() => {
+                        log::warn!("плагины: {id}: процесс завершился: {status:?}");
+                        false
+                    }
+                    _ = peer.closed() => false,
+                };
+                *supervised.lock().unwrap() = None;
+                if stop_requested {
+                    let _ = peer.call("shutdown", Value::Null, Duration::from_millis(600)).await;
+                    peer.close();
+                    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                    let _ = child.kill().await;
+                    group.kill();
+                    break;
+                }
+                peer.close();
+                let _ = child.kill().await;
+                group.kill();
+                if let Some(host) = host.upgrade()
+                    && (m.provides("music") || m.provides("youtube"))
+                {
+                    (host.hooks.event)(&m, "exit", Value::Null);
+                }
+                alive.send_replace(ProcessState::Restarting);
+                if started.elapsed() >= Duration::from_secs(60) {
+                    attempts = 0;
+                }
+                loop {
+                    if *stopped.borrow() || attempts >= MAX_RESTARTS {
+                        break 'supervise;
+                    }
+                    let delay = Duration::from_secs(1 << attempts);
+                    attempts += 1;
+                    tokio::select! {
+                        biased;
+                        _ = stopped.changed() => break 'supervise,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    let Some(owner) = host.upgrade() else {
+                        break 'supervise;
+                    };
+                    let settings = owner.inner.lock().unwrap().settings_of(id);
+                    let info = (owner.hooks.info)();
+                    drop(owner);
+                    match launch_rpc(&exe, &data, &m, host.clone(), info, settings).await {
+                        Ok((next_child, next_group, next_peer, _)) => {
+                            child = next_child;
+                            group = next_group;
+                            peer = next_peer;
+                            *supervised.lock().unwrap() = Some(peer.clone());
+                            alive.send_replace(ProcessState::Running);
+                            break;
+                        }
+                        Err(error) => log::warn!("плагины: {id}: перезапуск не удался: {error}"),
+                    }
+                }
+            }
+            *supervised.lock().unwrap() = None;
+            alive.send_replace(ProcessState::Stopped);
+        });
+        Ok(Arc::new(Self {
+            tx,
+            rpc: Some(link),
+            runtime: tokio::runtime::Handle::current(),
+            stop,
+            running,
+            tools,
+            chat: manifest.provides("llm"),
+            stt: manifest.provides("stt"),
+            tts: manifest.provides("tts"),
+            music: manifest.provides("music"),
+            events: manifest.provides("events")
+                || manifest.permissions.iter().any(|p| p == "events"),
+        }))
+    }
+
+    fn peer(&self) -> Option<Peer> {
+        self.rpc.as_ref()?.lock().unwrap().clone()
+    }
+
+    /// Без ожидания ответа: событие или настройки.
+    fn notify(&self, method: &'static str, params: Value, timeout: Duration) {
+        if self.rpc.is_some() {
+            if let Some(peer) = self.peer() {
+                self.runtime.spawn(async move {
+                    let _ = peer.call(method, params, timeout).await;
+                });
+            }
+            return;
+        }
+        let _ = self.tx.try_send(Call {
+            method: method.into(),
+            params,
+            deadline: Instant::now() + timeout,
+            reply: None,
+        });
+    }
+
+    pub fn running(&self) -> bool {
+        *self.running.borrow() == ProcessState::Running
+    }
+    pub fn supports_chat(&self) -> bool {
+        self.chat && self.running()
+    }
+    pub fn supports_stt(&self) -> bool {
+        self.stt && self.running()
+    }
+    pub fn supports_tts(&self) -> bool {
+        self.tts && self.running()
+    }
+    pub fn supports_music(&self) -> bool {
+        self.music && self.running()
+    }
+    pub fn tools(&self) -> Vec<Value> {
+        if self.running() {
+            self.tools.clone()
+        } else {
+            vec![]
+        }
+    }
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        if self.rpc.is_some() {
+            let peer = self.peer().ok_or("Rust-плагин перезапускается")?;
+            return peer.call(method, params, timeout).await;
+        }
+        let (reply, result) = oneshot::channel();
+        self.tx
+            .try_send(Call {
+                method: method.into(),
+                params,
+                deadline: Instant::now() + timeout,
+                reply: Some(reply),
+            })
+            .map_err(|_| "Rust-плагин занят или остановлен")?;
+        tokio::time::timeout(timeout, result)
+            .await
+            .map_err(|_| "Rust-плагин не ответил вовремя")?
+            .map_err(|_| "Rust-плагин остановлен")?
+    }
+    pub async fn call_tool(&self, name: &str, args: &str) -> Option<String> {
+        if !self.running() || !self.tools.iter().any(|tool| tool["name"] == name) {
+            return None;
+        }
+        let arguments = match serde_json::from_str::<Value>(args) {
+            Ok(value) => value,
+            Err(_) => return Some("Неверные аргументы инструмента".into()),
+        };
+        Some(
+            match self
+                .request(
+                    "tool",
+                    json!({"name":name,"arguments":arguments}),
+                    Duration::from_secs(15),
+                )
+                .await
+            {
+                Ok(Value::String(answer)) => answer,
+                Ok(value) => value.to_string(),
+                Err(err) => err,
+            },
+        )
+    }
+    /// Отправить событие жизненного цикла диалога без ожидания ответа.
+    pub fn emit_event(&self, payload: Value) {
+        if !self.events || !self.running() {
+            return;
+        }
+        self.notify("event", payload, Duration::from_secs(2));
+    }
+    pub fn configure(&self, values: Map<String, Value>) {
+        self.notify("configure", values.into(), Duration::from_secs(5));
+    }
+    pub async fn stop(&self) {
+        self.stop.send_replace(true);
+        let mut running = self.running.clone();
+        let _ = running
+            .wait_for(|state| *state == ProcessState::Stopped)
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancels_blocked_play_and_recovers_after_a_timeout() {
+        let dir = std::env::temp_dir().join(format!("jarvis-rpc-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("fixture.rs");
+        let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&source, r##"
+use std::io::{self, Read, Write};
+fn main() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    loop {
+        let mut len = [0; 4];
+        if input.read_exact(&mut len).is_err() { return Ok(()); }
+        let mut body = vec![0; u32::from_le_bytes(len) as usize];
+        input.read_exact(&mut body)?;
+        let request = String::from_utf8_lossy(&body);
+        let result = if request.contains("\"method\":\"init\"") {
+            std::fs::OpenOptions::new().create(true).append(true).open("launches")?.write_all(b"x")?;
+            r#"{"result":{"api":1}}"#
+        } else if request.contains("\"method\":\"shutdown\"") {
+            return Ok(());
+        } else if request.contains("\"op\":\"play\"") || request.contains("\"method\":\"slow\"") {
+            std::fs::write("blocked", b"x")?;
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            r#"{"result":false}"#
+        } else {
+            r#"{"result":true}"#
+        };
+        out.write_all(&(result.len() as u32).to_le_bytes())?;
+        out.write_all(result.as_bytes())?;
+        out.flush()?;
+    }
+}
+"##).unwrap();
+        assert!(
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg(&source)
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let host = super::super::Host::new(dir.clone(), super::super::Hooks::default());
+        let manifest = Manifest {
+            id: "fixture".into(),
+            main: exe.file_name().unwrap().to_string_lossy().into(),
+            provides: vec!["music".into()],
+            ..Default::default()
+        };
+        let process = Process::start(
+            &manifest,
+            &dir,
+            Arc::downgrade(&host),
+            Value::Null,
+            Map::new(),
+        )
+        .await
+        .unwrap();
+        let play = tokio::spawn({
+            let process = process.clone();
+            async move {
+                process
+                    .request("music", json!({"op":"play"}), Duration::from_secs(25))
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !dir.join("data/blocked").is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        play.abort();
+        assert_eq!(
+            process
+                .request("music", json!({"op":"stop"}), Duration::from_secs(5))
+                .await
+                .unwrap(),
+            true
+        );
+        assert_eq!(std::fs::read(dir.join("data/launches")).unwrap(), b"xx");
+
+        assert!(
+            process
+                .request("slow", Value::Null, Duration::from_millis(150))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            process
+                .request("ping", Value::Null, Duration::from_secs(5))
+                .await
+                .unwrap(),
+            true
+        );
+        assert_eq!(std::fs::read(dir.join("data/launches")).unwrap(), b"xxx");
+        process.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn api2_plugin_calls_back_into_the_core_within_its_permissions() {
+        let dir = std::env::temp_dir().join(format!("jarvis-rpc2-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("fixture2.rs");
+        let exe = dir.join(format!("fixture2{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&source, r##"
+use std::io::{self, Read, Write};
+fn read(input: &mut impl Read) -> io::Result<String> {
+    let mut len = [0; 4];
+    input.read_exact(&mut len)?;
+    let mut body = vec![0; u32::from_le_bytes(len) as usize];
+    input.read_exact(&mut body)?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+fn write(out: &mut impl Write, s: &str) -> io::Result<()> {
+    out.write_all(&(s.len() as u32).to_le_bytes())?;
+    out.write_all(s.as_bytes())?;
+    out.flush()
+}
+fn id_of(s: &str) -> String {
+    let i = s.find("\"id\":").unwrap() + 5;
+    s[i..].chars().take_while(|c| c.is_ascii_digit()).collect()
+}
+fn main() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    loop {
+        let Ok(req) = read(&mut input) else { return Ok(()) };
+        let id = id_of(&req);
+        if req.contains("\"method\":\"init\"") {
+            write(&mut out, &format!(r#"{{"id":{id},"result":{{"api":2,"tools":[{{"type":"function","name":"ask_core","description":"x","parameters":{{"type":"object"}}}}]}}}}"#))?;
+        } else if req.contains("\"method\":\"shutdown\"") {
+            write(&mut out, &format!(r#"{{"id":{id},"result":null}}"#))?;
+            return Ok(());
+        } else if req.contains("\"method\":\"tool\"") {
+            write(&mut out, r#"{"id":900,"method":"music.spectrum","params":null}"#)?;
+            let spectrum = read(&mut input)?;
+            write(&mut out, r#"{"id":901,"method":"plugins.list","params":null}"#)?;
+            let denied = read(&mut input)?;
+            let ok = spectrum.contains("\"bands\"") && denied.contains("\"error\"") && req.contains("\"caller\"");
+            write(&mut out, &format!(r#"{{"id":{id},"result":{ok}}}"#))?;
+        } else {
+            write(&mut out, &format!(r#"{{"id":{id},"result":true}}"#))?;
+        }
+    }
+}
+"##).unwrap();
+        assert!(
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg(&source)
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let host = super::super::Host::new(dir.clone(), super::super::Hooks::default());
+        let manifest = Manifest {
+            id: "fixture2".into(),
+            api: 2,
+            main: exe.file_name().unwrap().to_string_lossy().into(),
+            permissions: vec!["spectrum".into()],
+            ..Default::default()
+        };
+        let process = Process::start(&manifest, &dir, Arc::downgrade(&host), Value::Null, Map::new())
+            .await
+            .unwrap();
+        assert!(process.running());
+        assert_eq!(process.tools()[0]["name"], "ask_core");
+        let reply = process
+            .request("tool", json!({"name": "ask_core", "arguments": {}, "caller": "x"}), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(reply, true);
+        assert_eq!(process.request("ping", Value::Null, Duration::from_secs(5)).await.unwrap(), true);
+        let runtime = super::super::Runtime::Process(process.clone());
+        assert_eq!(runtime.uninstall(2).await, Ok(()));
+        process.stop().await;
+        assert!(!process.running());
+        // api 1 об удалении не спрашивают, а до остановленного api 2 просьба не доходит
+        assert_eq!(runtime.uninstall(1).await, Ok(()));
+        assert!(runtime.uninstall(2).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

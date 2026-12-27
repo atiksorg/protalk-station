@@ -1,0 +1,2631 @@
+//! Плагины. Лежат в <data>/plugins/<id>/, включённость и настройки — в <data>/plugins.json (0600).
+//! Модули Rust включаются при сборке, Lua исполняется в песочнице внутри ядра.
+
+pub mod catalog;
+mod notes;
+pub mod card;
+pub mod wake_access;
+pub mod coresvc;
+pub mod install;
+mod builtin;
+pub mod bridge;
+mod process;
+mod official;
+pub(crate) mod modules;
+#[cfg(feature = "native-plugins")]
+mod native_addon;
+#[cfg(feature = "lua")]
+mod lua;
+#[cfg(all(test, feature = "lua", unix))]
+mod cleanup_tests;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// Один замок на хранилища Lua-плагинов (`plugins-data/<id>.json`): их пишет плагин и стирает удаление.
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Новейший протокол Rust-плагинов: 1 — запрос-ответ, 2 — двусторонний RPC (0.11.2+).
+pub const PLUGIN_API: i64 = 2;
+
+pub fn compiled_modules() -> Vec<String> { modules::manifests().into_iter().map(|m|m.id).collect() }
+
+pub fn command_text(text: &str) -> String {
+    let normalized = crate::fastcmd::norm_text(text);
+    normalized
+        .strip_prefix("джарвис ")
+        .or_else(|| normalized.strip_prefix("jarvis "))
+        .or_else(|| normalized.strip_prefix("алиса "))
+        .unwrap_or(&normalized)
+        .trim()
+        .into()
+}
+
+pub fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (2..=32).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+pub const CATEGORIES: &[(&str, &str, &str)] = &[
+    ("assistant", "Ассистенты и голоса", "голосовые движки, нейросети, голоса"),
+    ("home", "Умный дом", "свет, розетки, датчики, сценарии"),
+    ("media", "Музыка и видео", "музыка, радио, подкасты, видео"),
+    ("info", "Погода и справки", "погода, курсы, новости, транспорт"),
+    ("productivity", "Дела и заметки", "списки, напоминания, календари, почта"),
+    ("dev", "Кодинг и IT", "серверы, GitHub, мониторинг, сеть"),
+    ("fun", "Игры и развлечения", "игры, шутки, викторины, случайности"),
+    ("system", "Колонка и система", "подсветка, кнопки, слово активации, VPN"),
+    ("other", "Другое", "всё, что не подошло выше"),
+];
+
+pub fn valid_category(id: &str) -> bool {
+    CATEGORIES.iter().any(|c| c.0 == id)
+}
+
+pub fn categories_json() -> Value {
+    CATEGORIES.iter().map(|c| json!({"id": c.0, "name": c.1, "hint": c.2})).collect()
+}
+
+/// Инструменты ядра: плагин не может их подменить.
+pub const CORE_TOOLS: &[&str] = &[
+    "smart_home", "play_music", "music_control", "alice_command", "recall_conversation", "edit_memory",
+    // Старое имя остаётся зарезервированным для запросов из уже открытых сессий.
+    "switch_profile", "review_current_wake",
+    "home_assistant", "xiaomi_home", "smart_life",
+];
+
+pub fn valid_tool_name(n: &str) -> bool {
+    (1..=64).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && !CORE_TOOLS.contains(&n)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingColumn {
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setting {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<SettingColumn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Setting>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub add_label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub item_label: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reorder: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+}
+
+const MAX_SETTING_DEPTH: usize = 3;
+const MAX_COLLECTION_ITEMS: usize = 200;
+const MAX_COLLECTION_BYTES: usize = 256 * 1024;
+const MAX_TEXT_SETTING_BYTES: usize = 64 * 1024;
+
+fn valid_setting_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+fn is_collection_kind(kind: &str) -> bool {
+    matches!(kind, "table" | "repeater" | "sequence")
+}
+
+fn validate_settings(fields: &[Setting], depth: usize) -> Result<(), String> {
+    if depth > MAX_SETTING_DEPTH {
+        return Err(format!(
+            "settings: глубина вложенности полей не должна превышать {MAX_SETTING_DEPTH}"
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for s in fields {
+        if !valid_setting_key(&s.key) {
+            return Err(format!("settings: некорректный ключ поля «{}»", s.key));
+        }
+        if !seen.insert(s.key.as_str()) {
+            return Err(format!("settings: повторяющийся ключ «{}»", s.key));
+        }
+        match s.kind.as_str() {
+            "" | "text" | "bool" | "number" | "textarea" => {}
+            "password" => {
+                if depth > 0 {
+                    return Err(format!(
+                        "settings: «{}»: поле password внутри списка не поддерживается",
+                        s.key
+                    ));
+                }
+            }
+            "select" => {}
+            "range" => {
+                if let Some(lo) = s.min
+                    && !lo.is_finite()
+                {
+                    return Err(format!("settings: «{}»: некорректный min", s.key));
+                }
+                if let Some(hi) = s.max
+                    && !hi.is_finite()
+                {
+                    return Err(format!("settings: «{}»: некорректный max", s.key));
+                }
+                if let (Some(lo), Some(hi)) = (s.min, s.max)
+                    && hi <= lo
+                {
+                    return Err(format!("settings: «{}»: max должен быть больше min", s.key));
+                }
+                if let Some(st) = s.step
+                    && (!st.is_finite() || st <= 0.0)
+                {
+                    return Err(format!("settings: «{}»: step должен быть > 0", s.key));
+                }
+            }
+            kind if is_collection_kind(kind) => {
+                if depth >= MAX_SETTING_DEPTH {
+                    return Err(format!(
+                        "settings: «{}»: глубина вложенности полей не должна превышать {MAX_SETTING_DEPTH}",
+                        s.key
+                    ));
+                }
+                if s.fields.is_empty() {
+                    return Err(format!("settings: «{}» должен объявлять fields", s.key));
+                }
+                if s.max_items == Some(0) {
+                    return Err(format!("settings: «{}»: max_items должен быть > 0", s.key));
+                }
+                for col in &s.columns {
+                    if !s.fields.iter().any(|f| f.key == col.key) {
+                        return Err(format!(
+                            "settings: «{}»: колонка «{}» не найдена в fields",
+                            s.key, col.key
+                        ));
+                    }
+                }
+                validate_settings(&s.fields, depth + 1)?;
+            }
+            other => {
+                return Err(format!("settings: «{}»: неизвестный тип «{other}»", s.key));
+            }
+        }
+        if let Some(default) = &s.default
+            && is_collection_kind(&s.kind)
+        {
+            validate_setting_value(s, default, depth)?;
+        }
+    }
+    Ok(())
+}
+
+fn setting_title(s: &Setting) -> &str {
+    if s.label.trim().is_empty() { &s.key } else { &s.label }
+}
+
+fn validate_setting_value(s: &Setting, v: &Value, depth: usize) -> Result<Value, String> {
+    if depth > MAX_SETTING_DEPTH {
+        return Err(format!(
+            "«{}»: превышена глубина вложенности",
+            setting_title(s)
+        ));
+    }
+    match s.kind.as_str() {
+        "select" => {
+            if !s.options.is_empty()
+                && !s.options.iter().any(|o| Some(o.as_str()) == v.as_str())
+            {
+                return Err(format!("«{}»: нет такого варианта", setting_title(s)));
+            }
+            Ok(v.clone())
+        }
+        "bool" => v
+            .as_bool()
+            .map(Value::Bool)
+            .ok_or_else(|| format!("«{}»: ожидается логическое значение", setting_title(s))),
+        "number" => {
+            if v.is_null() || v.as_f64().is_some_and(f64::is_finite) {
+                Ok(v.clone())
+            } else {
+                Err(format!("«{}»: ожидается число", setting_title(s)))
+            }
+        }
+        "range" => {
+            let num = v
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| format!("«{}»: ожидается число", setting_title(s)))?;
+            let mut clamped = num;
+            if let Some(lo) = s.min {
+                clamped = clamped.max(lo);
+            }
+            if let Some(hi) = s.max {
+                clamped = clamped.min(hi);
+            }
+            if clamped.fract() == 0.0 {
+                Ok(json!(clamped as i64))
+            } else {
+                Ok(json!(clamped))
+            }
+        }
+        kind if is_collection_kind(kind) => {
+            let Some(arr) = v.as_array() else {
+                return Err(format!("«{}»: ожидается массив записей", setting_title(s)));
+            };
+            let cap = s.max_items.unwrap_or(MAX_COLLECTION_ITEMS).min(MAX_COLLECTION_ITEMS);
+            if arr.len() > cap {
+                return Err(format!(
+                    "«{}»: слишком много записей (максимум {cap})",
+                    setting_title(s)
+                ));
+            }
+            let mut rows = Vec::with_capacity(arr.len());
+            for row in arr {
+                let Some(map) = row.as_object() else {
+                    return Err(format!(
+                        "«{}»: каждая запись должна быть объектом",
+                        setting_title(s)
+                    ));
+                };
+                let mut out = map.clone();
+                for sub in &s.fields {
+                    if let Some(sub_val) = map.get(&sub.key) {
+                        out.insert(sub.key.clone(), validate_setting_value(sub, sub_val, depth + 1)?);
+                    }
+                }
+                rows.push(Value::Object(out));
+            }
+            let normalized = Value::Array(rows);
+            if serde_json::to_vec(&normalized)
+                .map_or(true, |b| b.len() > MAX_COLLECTION_BYTES)
+            {
+                return Err(format!(
+                    "«{}»: превышен предельный размер списка настроек",
+                    setting_title(s)
+                ));
+            }
+            Ok(normalized)
+        }
+        "" | "text" | "textarea" => {
+            if v.is_null() {
+                return Ok(Value::String(String::new()));
+            }
+            let Some(text) = v.as_str() else {
+                return Err(format!("«{}»: ожидается строка", setting_title(s)));
+            };
+            if text.len() > MAX_TEXT_SETTING_BYTES {
+                return Err(format!("«{}»: слишком длинный текст", setting_title(s)));
+            }
+            Ok(Value::String(text.to_owned()))
+        }
+        _ => Ok(v.clone()),
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Manifest {
+    /// A word already recognized by the station command spotter.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub wake_phrase: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command_prefixes: Vec<String>,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub homepage: String,
+    pub kind: String,
+    pub main: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub arch: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub api: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    pub category: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<Setting>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<card::CardAction>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub min_core: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reboot_on_update: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<Page>,
+    /// Права Lua-плагина (что ему можно): network, say, tools, commands…
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub network_allow: Vec<String>,
+    /// Дополнительные корневые сертификаты для jarvis.fetch этого плагина. Пока только
+    /// "russian_trusted" — корень Минцифры (GigaChat, Сбер, Госуслуги). Остальным плагинам и
+    /// самому ядру он не доверяется.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tls_roots: Vec<String>,
+}
+
+/// Сколько удаление ждёт, пока плагин приберёт за собой: зависший плагин всё равно удалится.
+const UNINSTALL_WAIT: Duration = Duration::from_secs(6);
+/// Сколько сетевые плагины ждут сеть после включения. Дальше запускаются как есть.
+const NETWORK_WAIT: Duration = Duration::from_secs(60);
+
+/// Lua не отличает пустой список от пустого объекта: `required = {}` приходит как `{}`. Gemini из-за
+/// одного такого инструмента отклоняет весь разговор («value at top-level must be a list»), поэтому
+/// схемы плагинов приводим в порядок до отправки.
+fn tidy_schema(schema: &mut Value) {
+    let Some(map) = schema.as_object_mut() else { return };
+    map.retain(|key, value| match key.as_str() {
+        "required" => value.is_array(),
+        "enum" | "anyOf" | "oneOf" | "allOf" | "prefixItems" => value.as_array().is_some_and(|list| !list.is_empty()),
+        _ => true,
+    });
+    for (key, value) in map.iter_mut() {
+        match key.as_str() {
+            "properties" | "$defs" | "definitions" | "patternProperties" => {
+                if !value.is_object() {
+                    *value = json!({});
+                }
+                value.as_object_mut().into_iter().flat_map(|m| m.values_mut()).for_each(tidy_schema);
+            }
+            "anyOf" | "oneOf" | "allOf" | "prefixItems" => {
+                value.as_array_mut().into_iter().flatten().for_each(tidy_schema);
+            }
+            "items" | "additionalProperties" | "not" => tidy_schema(value),
+            _ => {}
+        }
+    }
+}
+
+/// Своя иконка плагина (#146) не больше этого.
+pub const ICON_MAX: usize = 16 * 1024;
+
+/// `icon` указывает на свой SVG в корне пакета: `имя.svg` (латиница, цифры, `-`, `_`).
+pub fn icon_file(icon: &str) -> bool {
+    icon.strip_suffix(".svg").is_some_and(|stem| {
+        (1..=32).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    })
+}
+
+/// SVG без активного содержимого: без скриптов, обработчиков событий, вложенного HTML и внешних ссылок.
+pub fn safe_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let low = text.to_ascii_lowercase();
+    let head = low.trim_start_matches('\u{feff}').trim_start();
+    if !(head.starts_with("<svg") || head.starts_with("<?xml")) || !low.contains("<svg") {
+        return false;
+    }
+    const BANNED: &[&str] = &[
+        "<script", "javascript:", "<foreignobject", "<iframe", "<object", "<embed", "<!entity", "<!doctype",
+        "href=\"http", "href='http", "href=\"//", "href='//", "url(http", "url(//", "url(\"http", "url('http", "@import",
+    ];
+    if BANNED.iter().any(|b| low.contains(b)) {
+        return false;
+    }
+    // Обработчики событий: on<буквы>= после пробела.
+    let b = low.as_bytes();
+    for i in 1..b.len().saturating_sub(2) {
+        if b[i - 1].is_ascii_whitespace() && b[i] == b'o' && b[i + 1] == b'n' {
+            let rest = &b[i + 2..];
+            let letters = rest.iter().take_while(|c| c.is_ascii_lowercase()).count();
+            let after = rest[letters..].iter().find(|c| !c.is_ascii_whitespace());
+            if letters > 0 && after == Some(&b'=') {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Корни, которые плагин может запросить в tls_roots.
+pub const TLS_ROOTS: &[&str] = &["russian_trusted"];
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+/// Разбирает CIDR-правило `addr/prefix` (IPv4 или IPv6). None — не CIDR или синтаксис неверен.
+fn parse_cidr(rule: &str) -> Option<(IpAddr, u8)> {
+    let (addr, prefix) = rule.split_once('/')?;
+    if addr.is_empty() || prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let addr: IpAddr = addr.parse().ok()?;
+    let prefix: u8 = prefix.parse().ok()?;
+    let bits = match addr {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    };
+    (prefix <= bits).then_some((addr, prefix))
+}
+
+/// ip попадает в network/prefix; ручная маска, без зависимостей. Семейства не смешиваются.
+fn ip_in_cidr(ip: IpAddr, network: IpAddr, prefix: u8) -> bool {
+    match (ip, network) {
+        (IpAddr::V4(ip), IpAddr::V4(net)) => {
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+            (u32::from(ip) & mask) == (u32::from(net) & mask)
+        }
+        (IpAddr::V6(ip), IpAddr::V6(net)) => {
+            let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
+            (u128::from(ip) & mask) == (u128::from(net) & mask)
+        }
+        _ => false,
+    }
+}
+
+enum NetworkRule {
+    Host(String),
+    Origin(String),
+    Suffix(String),
+    Cidr(IpAddr, u8),
+}
+
+// Parse rules in exactly the same way when loading a manifest and checking a request.
+fn network_rule(raw: &str) -> Option<NetworkRule> {
+    let rule = raw.trim().to_ascii_lowercase();
+    if rule.is_empty() || rule.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    if let Some((addr, prefix)) = parse_cidr(&rule) {
+        return Some(NetworkRule::Cidr(addr, prefix));
+    }
+    if let Some((scheme, authority)) = rule.split_once("://") {
+        if !matches!(scheme, "http" | "https") || authority.is_empty()
+            || authority.contains(['/', '\\', '@', '#', '?', '*', '%']) || authority.ends_with(':')
+        {
+            return None;
+        }
+        let url = reqwest::Url::parse(&rule).ok()?;
+        return Some(NetworkRule::Origin(url.origin().ascii_serialization()));
+    }
+    let suffix = rule.strip_prefix("*.");
+    let host = suffix.unwrap_or(&rule);
+    if host.is_empty() || host.contains(['/', '\\', '@', '#', '?', '*', '%']) {
+        return None;
+    }
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        return None;
+    }
+    let url = reqwest::Url::parse(&format!("https://{host}")).ok()?;
+    let canonical = url.host_str()?;
+    if canonical.split('.').any(|label| label.is_empty()) {
+        return None;
+    }
+    if suffix.is_some() {
+        canonical.parse::<IpAddr>().is_err().then(|| NetworkRule::Suffix(format!(".{canonical}")))
+    } else {
+        Some(NetworkRule::Host(canonical.into()))
+    }
+}
+
+pub(crate) fn permitted_host(host: &str, origin: &str, allowed: &[String]) -> bool {
+    let host = host.to_ascii_lowercase();
+    let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    allowed.iter().filter_map(|raw| network_rule(raw)).any(|rule| match rule {
+        NetworkRule::Host(name) => name == host,
+        NetworkRule::Origin(name) => name.eq_ignore_ascii_case(origin),
+        NetworkRule::Suffix(suffix) => ip.is_none() && host.ends_with(&suffix),
+        NetworkRule::Cidr(network, prefix) => ip.is_some_and(|x| ip_in_cidr(x, network, prefix)),
+    })
+}
+
+impl Manifest {
+    pub fn provides(&self, cap: &str) -> bool {
+        self.provides.iter().any(|c| c == cap)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let integ = ["homeassistant", "xiaomi", "smartlife", "yandexhome"];
+        if !valid_id(&self.id) {
+            return Err("id плагина: латиница в нижнем регистре, цифры и дефис, 2–32 символа".into());
+        }
+        card::validate(&self.actions)?;
+        validate_settings(&self.settings, 0)?;
+        if self.name.trim().is_empty() {
+            return Err("у плагина нет name".into());
+        }
+        if !["lua", "module", "rust"].contains(&self.kind.as_str()) {
+            return Err(if matches!(self.kind.as_str(), "js" | "native") {
+                "Это пакет для старого ядра. Возьмите Lua-версию плагина или установите Rust-модуль из каталога"
+            } else {
+                "В plugin.json укажите kind: lua или kind: rust"
+            }.into());
+        }
+        if !self.wake_phrase.is_empty() {
+            if self.wake_phrase.chars().count() > 48 || !self.wake_phrase.chars().any(char::is_alphabetic)
+                || self.wake_phrase != crate::fastcmd::norm_text(&self.wake_phrase)
+                || matches!(self.wake_phrase.as_str(), "джарвис" | "алиса")
+            {
+                return Err("wake_phrase должна содержать слово и совпадать с нормализованной фразой (до 48 знаков)".into());
+            }
+        }
+        if self.command_prefixes.len() > 32 || self.command_prefixes.iter().any(|prefix|
+            prefix.is_empty() || prefix.chars().count() > 64 || !prefix.chars().any(char::is_alphabetic)
+            || *prefix != crate::fastcmd::norm_text(prefix)) {
+            return Err("command_prefixes допускает до 32 нормализованных фраз длиной до 64 знаков".into());
+        }
+        if !valid_category(&self.category) {
+            let ids: Vec<_> = CATEGORIES.iter().map(|c| c.0).collect();
+            return Err(format!("category плагина — одна из: {}", ids.join(", ")));
+        }
+        let official_rust_ok = self.kind == "rust"
+            && (modules::official_rust(&self.id) || modules::official_lua_service(&self.id))
+            && self.provides == [self.id.clone()];
+        let official_lua_ok = self.kind == "lua"
+            && modules::official_lua_service(&self.id)
+            && self.provides == [self.id.clone()];
+        if self.kind != "module"
+            && (self.provides("vpn") || integ.iter().any(|c| self.provides(c)))
+            && !(official_rust_ok || official_lua_ok)
+        {
+            return Err("Для этого подключения требуется официальный плагин".into());
+        }
+        if self.icon.ends_with(".svg") && !icon_file(&self.icon) {
+            return Err("icon: имя встроенной иконки или свой файл вида icon.svg в корне пакета".into());
+        }
+        if self.main.is_empty() || self.main.contains("..") || self.main.starts_with('/') || self.main.contains('\\') {
+            return Err("main плагина — имя файла внутри архива".into());
+        }
+        if self.kind == "rust" && (!cfg!(target_os = "linux") || self.arch != arch()
+            || !(1..=PLUGIN_API).contains(&self.api) || self.main.contains('/')
+            || matches!(self.main.as_str(), "data" | "data.json" | "plugin.json" | ".")
+            || !self.main.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))
+        {
+            return Err("Для Rust-пакета нужны подходящая архитектура, api: 1 или 2 и имя бинарника в корне ZIP".into());
+        }
+        if self.provides("realtime")
+            && (self.kind != "rust" || self.api != 2 || crate::plugin_voice::RESERVED.contains(&self.id.as_str()))
+        {
+            return Err("Realtime-провайдер — Rust-плагин с api: 2 и собственным id".into());
+        }
+        if self.kind == "module" && (self.id != self.main || self.provides != [self.main.clone()]) {
+            return Err("Манифест встроенного модуля должен указывать его собственные id, main и provides".into());
+        }
+        if let Some(root) = self.tls_roots.iter().find(|r| !TLS_ROOTS.contains(&r.as_str())) {
+            return Err(format!("tls_roots: неизвестный корень «{root}», доступен только russian_trusted"));
+        }
+        if let Some(rule) = self.network_allow.iter().find(|r| network_rule(r.as_str()).is_none()) {
+            return Err(format!("network_allow: некорректное правило «{rule}» — нужен хост, origin, *.домен или CIDR"));
+        }
+        if self.api > PLUGIN_API {
+            return Err(format!("плагин написан под API {}, а этот Джарвис знает {PLUGIN_API} — обновите Джарвиса", self.api));
+        }
+        Ok(())
+    }
+
+    pub fn needs_newer_core(&self) -> bool {
+        let v = crate::version();
+        !self.min_core.is_empty() && v != "dev" && newer(&self.min_core, v)
+    }
+}
+
+/// a новее b (0.9.10 > 0.9.9; хвост «-rs» и т.п. не считается).
+pub fn newer(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim_start_matches('v').split(['-', '+']).next().unwrap_or("").split('.').map(|x| x.parse().unwrap_or(0)).collect()
+    };
+    let (a, b) = (parse(a), parse(b));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_access: Option<wake_access::Grant>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub approved_prefixes: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+    pub enabled: bool,
+    pub source: String,
+    pub official: bool,
+    pub installed_at: String,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub settings: Map<String, Value>,
+}
+
+impl Default for PluginState {
+    fn default() -> Self {
+        PluginState { approved_prefixes: Vec::new(), wake_access: None, removed: false, enabled: true, source: "file".into(), official: false, installed_at: now_rfc3339(), settings: Map::new() }
+    }
+}
+
+pub fn now_rfc3339() -> String {
+    jiff::Timestamp::now().to_string()
+}
+
+pub type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandOutcome {
+    Handled(String),
+    Passthrough,
+    None,
+}
+
+impl CommandOutcome {
+    pub fn into_option(self) -> Option<String> {
+        match self {
+            Self::Handled(answer) => Some(answer),
+            Self::Passthrough | Self::None => None,
+        }
+    }
+}
+
+fn parse_command_value(value: Value) -> CommandOutcome {
+    match value {
+        Value::String(s) => CommandOutcome::Handled(s),
+        v if v["handled"].as_bool() == Some(true) => {
+            CommandOutcome::Handled(v["answer"].as_str().unwrap_or("").into())
+        }
+        v if v["passthrough"].as_bool() == Some(true) => CommandOutcome::Passthrough,
+        _ => CommandOutcome::None,
+    }
+}
+
+/// Что ядро даёт плагинам.
+pub struct Hooks {
+    pub network: Box<dyn Fn() -> Value + Send + Sync>,
+    /// Сервисы ядра для плагина: (id, method, params) → ответ.
+    pub request: Box<dyn Fn(String, String, Value) -> BoxFut<Result<Value, String>> + Send + Sync>,
+    /// Событие плагина; "exit" — процесс завершился.
+    pub event: Box<dyn Fn(&Manifest, &str, Value) + Send + Sync>,
+    pub say: Box<dyn Fn(String) + Send + Sync>,
+    /// Закончить текущий разговор с ассистентом (`true`: сразу). false, если разговора нет.
+    pub dialog_close: Box<dyn Fn(&str, bool) -> bool + Send + Sync>,
+    /// Идёт ли сейчас разговор с ассистентом.
+    pub dialog_active: Box<dyn Fn() -> bool + Send + Sync>,
+    pub alice: Box<dyn Fn(String, bool) -> BoxFut<bool> + Send + Sync>,
+    pub info: Box<dyn Fn() -> Value + Send + Sync>,
+    pub ask: Box<dyn Fn(String, String, bool) -> BoxFut<Result<String, String>> + Send + Sync>,
+    pub transcribe: Box<dyn Fn(String, String, Option<String>) -> BoxFut<Result<String, String>> + Send + Sync>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Hooks {
+            network: Box::new(|| json!({})),
+            request: Box::new(|_, _, _| Box::pin(async { Err("метод ядра недоступен".to_string()) })),
+            event: Box::new(|_, _, _| {}),
+            say: Box::new(|_| {}),
+            dialog_close: Box::new(|_, _| false),
+            dialog_active: Box::new(|| false),
+            alice: Box::new(|_, _| Box::pin(async { false })),
+            info: Box::new(|| json!({})),
+            ask: Box::new(|_, _, _| Box::pin(async { Err("Запросы к ассистенту недоступны".to_string()) })),
+            transcribe: Box::new(|_, _, _| Box::pin(async { Err("Распознавание речи недоступно".to_string()) })),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Runtime {
+    Builtin(Arc<builtin::Builtin>),
+    Official(Arc<official::Official>),
+    Process(Arc<process::Process>),
+    #[cfg(feature = "native-plugins")]
+    Native(Arc<native_addon::Native>),
+    #[cfg(feature = "lua")]
+    Lua(Arc<lua::Script>),
+}
+
+impl Runtime {
+    pub fn tools(&self) -> Vec<Value> {
+        match self {
+            Runtime::Builtin(_) | Runtime::Official(_) => vec![],
+            Runtime::Process(n) => n.tools(),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.tools(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.tools(),
+        }
+    }
+    pub async fn call_tool(&self, name: &str, args: &str) -> Option<String> {
+        match self {
+            Runtime::Builtin(_) | Runtime::Official(_) => None,
+            Runtime::Process(n) => n.call_tool(name, args).await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.call_tool(name, args).await,
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.call_tool(name, args).await,
+        }
+    }
+    /// Инструмент со структурным ответом для другого плагина. `ctx`: `{caller, request_id}`.
+    /// None — у этого исполнителя такого инструмента нет.
+    pub async fn call_tool_value(
+        &self,
+        name: &str,
+        args: Value,
+        ctx: Value,
+        timeout: Duration,
+    ) -> Option<Result<Value, bridge::CallError>> {
+        if !self.tools().iter().any(|t| t["name"] == name) {
+            return None;
+        }
+        let params = json!({"name": name, "arguments": args.clone(), "caller": ctx["caller"], "request_id": ctx["request_id"]});
+        let out = match self {
+            Runtime::Builtin(_) | Runtime::Official(_) => return None,
+            Runtime::Process(n) => n.request("tool", params, timeout).await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.request("tool", params, timeout).await,
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.call_tool_ctx(name, args, ctx, timeout).await,
+        };
+        Some(out.map_err(bridge::CallError::from_runtime))
+    }
+    pub async fn command_outcome(&self, text: &str) -> CommandOutcome {
+        match self {
+            Runtime::Builtin(_) | Runtime::Official(_) => CommandOutcome::None,
+            Runtime::Process(n) => n
+                .request("command", command_text(text).into(), Duration::from_secs(2))
+                .await
+                .map(parse_command_value)
+                .unwrap_or(CommandOutcome::None),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n
+                .request("command", command_text(text).into(), Duration::from_secs(2))
+                .await
+                .map(parse_command_value)
+                .unwrap_or(CommandOutcome::None),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.command_outcome(text).await,
+        }
+    }
+    pub async fn command(&self, text: &str) -> Option<String> {
+        self.command_outcome(text).await.into_option()
+    }
+    /// Как command_outcome, плюс `state` из ответа: музыкальный плагин сообщает, что включил сам (#58).
+    pub async fn command_outcome_state(&self, text: &str) -> (CommandOutcome, Option<Value>) {
+        self.command_outcome_state_with_speaker(text, None).await
+    }
+    pub async fn command_outcome_state_with_speaker(
+        &self,
+        text: &str,
+        speaker: Option<&crate::bio::SpeakerMatch>,
+    ) -> (CommandOutcome, Option<Value>) {
+        let raw = match self {
+            Runtime::Process(n) => n.request("command", command_text(text).into(), Duration::from_secs(2)).await.ok(),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.request("command", command_text(text).into(), Duration::from_secs(2)).await.ok(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => return (n.command_outcome_with_speaker(text, speaker).await, None),
+            _ => return (self.command_outcome(text).await, None),
+        };
+        match raw {
+            Some(v) => {
+                let state = v.get("state").filter(|s| s.is_object()).cloned();
+                (parse_command_value(v), state)
+            }
+            None => (CommandOutcome::None, None),
+        }
+    }
+    pub fn configure(&self, settings: Map<String, Value>) {
+        match self {
+            Runtime::Builtin(_) => {},
+            Runtime::Official(n) => n.configure(settings),
+            Runtime::Process(n) => n.configure(settings),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.configure(settings),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.configure(settings),
+        }
+    }
+    pub fn emit_event(&self, payload: &Value) {
+        match self {
+            Runtime::Process(n) => n.emit_event(payload.clone()),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.emit_event(payload.clone()),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.emit_event(payload.clone()),
+            Runtime::Builtin(_) | Runtime::Official(_) => {}
+        }
+    }
+    pub fn status(&self) -> String {
+        match self {
+            Runtime::Builtin(_) => "Встроен в ядро".into(),
+            Runtime::Official(n) => if n.running() { "Официальный Rust-плагин".into() } else { "Процесс Rust-плагина завершился".into() },
+            Runtime::Process(n) => if n.running() { "Rust-пакет".into() } else { "Процесс Rust-пакета завершился".into() },
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(_) => "Нативное расширение Rust".into(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.status(),
+        }
+    }
+    pub async fn stop(&self) {
+        match self {
+            Runtime::Builtin(b) => b.stop().await,
+            Runtime::Official(n) => n.stop().await,
+            Runtime::Process(n) => n.stop().await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.stop(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.stop().await,
+        }
+    }
+    /// Сказать плагину, что его сейчас удалят. Старые Rust-плагины (`api: 1`) этого вызова не знают.
+    pub async fn uninstall(&self, api: i64) -> Result<(), String> {
+        match self {
+            Self::Process(n) if api >= 2 => n.request("uninstall", Value::Null, UNINSTALL_WAIT).await.map(|_| ()),
+            #[cfg(feature = "lua")]
+            Self::Lua(n) => n.uninstall().await.map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+    pub async fn request(&self, method:&str, params:Value, timeout:Duration)->Result<Value,String> {
+        match self {
+            Self::Builtin(b)=>b.request(method,params,timeout).await,
+            Self::Official(n)=>n.request(method,params,timeout).await,
+            Self::Process(n)=>n.request(method,params,timeout).await,
+            #[cfg(feature = "native-plugins")]
+            Self::Native(n)=>n.request(method,params,timeout).await,
+            #[cfg(feature="lua")]
+            Self::Lua(s) if method == "voice.command" => s.voice_command(params, timeout).await,
+            #[cfg(feature="lua")]
+            Self::Lua(s) if s.supports_service() => s.service(method, params, timeout).await,
+            #[cfg(feature="lua")]
+            Self::Lua(s) if method == "music" && s.supports_music() => s.music(params, timeout).await,
+            #[cfg(feature="lua")]
+            Self::Lua(s) if method == "volume" && s.supports_music() => {
+                s.music_volume(params).await.map(|()| Value::Null)
+            }
+            #[cfg(feature="lua")]
+            Self::Lua(_)=>Err("Lua-плагин не является провайдером подключения".into()),
+        }
+    }
+    pub async fn notify(&self, method:&str, params:Value)->Result<(),String> {
+        match self {
+            _=>self.request(method,params,Duration::from_secs(3)).await.map(|_|()),
+        }
+    }
+
+    fn supports_music(&self, manifest: &Manifest) -> bool {
+        match self {
+            Self::Builtin(_) => manifest.provides("youtube") || manifest.provides("music"),
+            Self::Official(n) => {
+                n.running() && (manifest.provides("youtube") || manifest.provides("music"))
+            }
+            Self::Process(n) => n.supports_music(),
+            #[cfg(feature = "native-plugins")]
+            Self::Native(n) => n.supports_music(),
+            #[cfg(feature = "lua")]
+            Self::Lua(s) => s.supports_music(),
+        }
+    }
+
+    fn pushes_music_state(&self) -> bool {
+        matches!(self, Self::Official(_) | Self::Builtin(_))
+    }
+
+    fn supports_chat(&self) -> bool {
+        match self {
+            Runtime::Process(n) => n.supports_chat(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.supports_chat(),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.supports_chat(),
+            _ => false,
+        }
+    }
+
+    fn supports_stt(&self) -> bool {
+        match self {
+            Runtime::Process(n) => n.supports_stt(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.supports_stt(),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.supports_stt(),
+            _ => false,
+        }
+    }
+
+    fn supports_tts(&self) -> bool {
+        match self {
+            Runtime::Process(n) => n.supports_tts(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.supports_tts(),
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(n) => n.supports_tts(),
+            _ => false,
+        }
+    }
+
+    fn running(&self) -> bool {
+        match self {
+            Runtime::Builtin(_) => true,
+            Runtime::Process(n) => n.running(),
+            Runtime::Official(n) => n.running(),
+            #[cfg(feature = "lua")]
+            Runtime::Lua(n) => n.running(),
+            #[cfg(feature = "native-plugins")]
+            _ => true,
+        }
+    }
+
+    pub fn is_service(&self) -> bool {
+        match self {
+            Self::Builtin(_) => true,
+            Self::Official(n) => n.running(),
+            #[cfg(feature = "lua")]
+            Self::Lua(s) => s.supports_service(),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct MusicProvider {
+    pub id: String,
+    pub name: String,
+    pub runtime: Runtime,
+    pub pushes_state: bool,
+    /// Обязательные настройки (вход, токен) заполнены.
+    pub ready: bool,
+}
+
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub dir: PathBuf,
+    pub rt: Option<Runtime>,
+    pub err: String,
+}
+
+#[derive(Default)]
+pub struct Inner {
+    pub plugins: BTreeMap<String, Plugin>,
+    pub state: BTreeMap<String, PluginState>,
+}
+
+pub struct Host {
+    pub data_dir: PathBuf,
+    pub hooks: Hooks,
+    pub inner: Mutex<Inner>,
+    install_lock: tokio::sync::Mutex<()>,
+    pub catalog: catalog::Cache,
+    wake_training_cached: AtomicBool,
+    pub(crate) wake_access_active: AtomicBool,
+    self_weak: std::sync::OnceLock<std::sync::Weak<Host>>,
+    builtins: Mutex<BTreeMap<String, Arc<builtin::Builtin>>>,
+    yandex_accounts: Mutex<Option<Value>>,
+    /// Плагин VPN запустился или остановился: адрес туннеля уже другой.
+    pub(crate) vpn_changed: tokio::sync::Notify,
+}
+
+/// Аккаунты Яндекс Музыки, как их видит плагин.
+pub enum YandexAccounts {
+    Known(Value),
+    /// Плагин занят (например, грузит трек), а список ещё ни разу не приходил.
+    Busy,
+    /// Плагина нет или его версия хранит один вход в настройках.
+    Single,
+}
+
+pub fn arch() -> &'static str {
+    if cfg!(target_arch = "arm") { "armv7" } else if cfg!(target_arch = "aarch64") { "arm64" } else { std::env::consts::ARCH }
+}
+
+impl Inner {
+    pub fn state_mut(&mut self, id: &str) -> &mut PluginState {
+        self.state.entry(id.to_string()).or_default()
+    }
+
+    /// Значения настроек плагина с умолчаниями из манифеста.
+    pub fn settings_of(&mut self, id: &str) -> Map<String, Value> {
+        let mut out = Map::new();
+        if let Some(p) = self.plugins.get(id) {
+            for s in &p.manifest.settings {
+                if let Some(d) = &s.default {
+                    out.insert(s.key.clone(), d.clone());
+                }
+            }
+        }
+        for (k, v) in &self.state_mut(id).settings {
+            out.insert(k.clone(), v.clone());
+        }
+        out
+    }
+}
+
+impl Host {
+    pub async fn install_module(self:&Arc<Self>,id:&str)->Result<Manifest,String> {
+        let raw=modules::archive(id)?;
+        self.install(&raw,"core",true).await.map(|result| result.manifest)
+    }
+    pub fn new(data_dir: PathBuf, hooks: Hooks) -> Arc<Host> {
+        let host = Arc::new(Host {
+            data_dir,
+            hooks,
+            inner: Mutex::default(),
+            install_lock: tokio::sync::Mutex::new(()),
+            catalog: catalog::Cache::default(),
+            wake_training_cached: AtomicBool::new(false),
+            wake_access_active: AtomicBool::new(false),
+            self_weak: std::sync::OnceLock::new(),
+            builtins: Mutex::default(),
+            yandex_accounts: Mutex::default(),
+            vpn_changed: tokio::sync::Notify::new(),
+        });
+        let _ = host.self_weak.set(Arc::downgrade(&host));
+        host
+    }
+
+    /// Lua-плагин выполняет запросы по одному. Пока он занят, отдаём прошлый список —
+    /// панель и начало разговора не ждут загрузку трека.
+    pub async fn yandex_accounts(&self, wait: Duration) -> YandexAccounts {
+        let Some(plugin) = self.music_provider("yandex-music") else { return YandexAccounts::Single };
+        let request = plugin.runtime.request("music", json!({"op": "accounts_list", "args": {}}), Duration::from_secs(10));
+        match tokio::time::timeout(wait, request).await {
+            Ok(Ok(reply)) if reply["value"]["accounts"].is_array() => {
+                let list = reply["value"].clone();
+                *self.yandex_accounts.lock().unwrap() = Some(list.clone());
+                YandexAccounts::Known(list)
+            }
+            Ok(Err(error)) if error.contains("занят") => self.last_yandex_accounts(),
+            Err(_) => self.last_yandex_accounts(),
+            Ok(_) => {
+                *self.yandex_accounts.lock().unwrap() = None;
+                YandexAccounts::Single
+            }
+        }
+    }
+
+    pub(super) fn last_yandex_accounts(&self) -> YandexAccounts {
+        self.yandex_accounts.lock().unwrap().clone().map_or(YandexAccounts::Busy, YandexAccounts::Known)
+    }
+
+    fn builtin_provider(&self, id: &str) -> Result<Runtime, String> {
+        if let Some(existing) = self.builtins.lock().unwrap().get(id).cloned() {
+            return Ok(Runtime::Builtin(existing));
+        }
+        let weak = self.self_weak.get().cloned().ok_or("Ядро не инициализировано")?;
+        let created = builtin::Builtin::start(id, weak)?;
+        let mut builtins = self.builtins.lock().unwrap();
+        let entry = builtins.entry(id.to_owned()).or_insert(created).clone();
+        Ok(Runtime::Builtin(entry))
+    }
+
+    pub(crate) fn sync_wake_training(&self, g: &Inner) {
+        let on = g.state.get("training").is_some_and(|s| s.enabled)
+            && g.plugins.get("training").is_some_and(|p| {
+                p.manifest.provides("training") && p.rt.as_ref().is_some_and(Runtime::is_service)
+            });
+        self.wake_training_cached.store(on, Ordering::Release);
+        self.sync_wake_access(g);
+    }
+
+    pub(crate) fn refresh_wake_training(&self) {
+        let g = self.inner.lock().unwrap();
+        self.sync_wake_training(&g);
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.data_dir.join("plugins.json")
+    }
+
+    pub fn save(&self, inner: &Inner) {
+        if let Ok(b) = serde_json::to_vec_pretty(&inner.state) {
+            let _ = crate::settings::write_atomic(&self.state_path(), &b, 0o600);
+        }
+    }
+
+    pub fn official(&self, id: &str) -> bool {
+        modules::is_embedded(id) || self.inner.lock().unwrap().state.get(id).is_some_and(|s| s.official)
+    }
+
+    /// Прочитать установленные плагины и запустить включённые.
+    pub async fn load(self: &Arc<Self>) {
+        for id in self.scan_clean().await {
+            self.start(&id).await;
+        }
+    }
+
+    /// То же при включении колонки. Wi-Fi и часы появляются позже ядра, и плагины, которые сразу идут в
+    /// интернет, падали с ошибкой или просили войти заново (#211). Такие запускаем, когда появится сеть.
+    pub async fn load_at_boot(self: &Arc<Self>) {
+        let mut waiting = vec![];
+        for id in self.scan_clean().await {
+            if !crate::net::ready() && self.needs_network(&id) {
+                if let Some(p) = self.inner.lock().unwrap().plugins.get_mut(&id) {
+                    p.err = "запустится, когда появится сеть".into();
+                }
+                waiting.push(id);
+            } else {
+                self.start(&id).await;
+            }
+        }
+        if waiting.is_empty() {
+            return;
+        }
+        log::info!("плагины: ждут сеть: {}", waiting.join(", "));
+        let host = self.clone();
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            while !crate::net::ready() && started.elapsed() < NETWORK_WAIT {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let _operation = host.install_lock.lock().await;
+            for id in waiting {
+                // Пока ждали, плагин могли выключить, удалить или включить руками.
+                if host.fallen().contains(&id) {
+                    host.start(&id).await;
+                }
+            }
+        });
+    }
+
+    async fn scan_clean(self: &Arc<Self>) -> Vec<String> {
+        let _operation = self.install_lock.lock().await; // установка пользуется теми же временными папками
+        self.sweep_packages();
+        self.scan()
+    }
+
+    fn needs_network(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().plugins.get(id).is_some_and(|p| p.manifest.permissions.iter().any(|x| x == "network"))
+    }
+
+    /// Стереть всё, что плагин хранит вне своей папки.
+    fn forget_data(&self, id: &str) -> std::io::Result<()> {
+        let _lock = STORE_LOCK.lock().unwrap();
+        let data = self.data_dir.join("plugins-data");
+        for name in [format!("{id}.json"), format!("{id}.json.tmp")] {
+            match std::fs::remove_file(data.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Убрать следы оборванной установки: недокачанные архивы и временные папки. Обновление, прерванное
+    /// между переименованиями, сначала довести обратно: пакет остался в `.old`, его данные могли уехать в `.tmp`.
+    fn sweep_packages(&self) {
+        let dir = self.dir();
+        let entries: Vec<_> = std::fs::read_dir(&dir).map(|r| r.flatten().collect()).unwrap_or_default();
+        for entry in &entries {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_suffix(".old").filter(|id| valid_id(id)) else { continue };
+            let (old, dst) = (entry.path(), dir.join(id));
+            if dst.exists() || read_manifest(&old).is_err() {
+                continue;
+            }
+            for data in ["data.json", "data"] {
+                let staged = dir.join(format!("{id}.tmp")).join(data);
+                if staged.exists() && !old.join(data).exists() {
+                    let _ = std::fs::rename(staged, old.join(data));
+                }
+            }
+            match std::fs::rename(&old, &dst) {
+                Ok(()) => log::info!("плагины: {id}: обновление было прервано, вернул прежнюю версию"),
+                Err(e) => log::warn!("плагины: {id}: не вернул прежнюю версию: {e}"),
+            }
+        }
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path();
+            if name.ends_with(".dl.zip") {
+                let _ = std::fs::remove_file(path);
+            } else if let Some(id) = name.strip_suffix(".tmp") {
+                // не вернувшейся прежней версии её данные ещё нужны
+                if dir.join(id).exists() || !dir.join(format!("{id}.old")).exists() {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            } else if let Some(id) = name.strip_suffix(".old") {
+                // без рабочей папки это единственная копия: не трогаем
+                if dir.join(id).exists() {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+        }
+    }
+
+    /// Хранилища плагинов, которых больше нет: прежние версии не стирали их при удалении.
+    fn sweep_data(&self, keep: impl Fn(&str) -> bool) {
+        let _lock = STORE_LOCK.lock().unwrap();
+        for entry in std::fs::read_dir(self.data_dir.join("plugins-data")).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_suffix(".json").or_else(|| name.strip_suffix(".json.tmp")) else { continue };
+            if valid_id(id) && !keep(id) {
+                log::info!("плагины: {id}: удаляю данные удалённого плагина");
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Прочитать установленные плагины; вернуть те, что пора запустить.
+    fn scan(self: &Arc<Self>) -> Vec<String> {
+        let state: BTreeMap<String, Option<PluginState>> =
+            std::fs::read(self.state_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let builtins = modules::manifests();
+        let mut to_start = vec![];
+        {
+            let mut g = self.inner.lock().unwrap();
+            for (id, st) in state {
+                if let Some(mut st) = st {
+                    if st.official
+                        && st.source != "core"
+                        && !st.source.eq_ignore_ascii_case(crate::DEFAULT_REPO)
+                    {
+                        log::info!(
+                            "плагины: {id}: обновляю официальный источник {} -> {}",
+                            st.source,
+                            crate::DEFAULT_REPO
+                        );
+                        st.source = crate::DEFAULT_REPO.into();
+                    }
+                    g.state.insert(id, st);
+                }
+            }
+            let listed = std::fs::read_dir(self.dir());
+            // без списка папок нельзя судить, какие плагины удалены
+            let readable = listed.as_ref().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true);
+            let mut dirs: Vec<_> = listed.map(|r| r.flatten().collect()).unwrap_or_default();
+            dirs.sort_by_key(|e| e.file_name());
+            for e in dirs {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !e.path().is_dir() || name.ends_with(".tmp") || name.ends_with(".old") {
+                    continue;
+                }
+                let dir = e.path();
+                if modules::is_embedded(&name) {
+                    log::info!("плагины: {name} теперь встроен в ядро — удаляю старый пакет");
+                    for path in [dir, self.dir().join(format!("{name}.tmp")), self.dir().join(format!("{name}.old"))] {
+                        let _ = std::fs::remove_dir_all(path);
+                    }
+                    g.state.remove(&name);
+                    continue;
+                }
+                let (mut m, broken) = match read_manifest(&dir) {
+                    Ok(m) if m.id == name => (m, String::new()),
+                    res => {
+                        let why = match &res {
+                            Ok(m) => format!("id в plugin.json ({}) не совпадает с папкой", m.id),
+                            Err(e) => e.clone(),
+                        };
+                        if !valid_id(&name) {
+                            log::info!("плагины: папка {name} пропущена: {why}");
+                            continue;
+                        }
+                        log::info!("плагины: {name}: плагин повреждён: {why}");
+                        let old = res.ok().unwrap_or_default();
+                        let nm = if old.name.trim().is_empty() { name.clone() } else { old.name };
+                        (
+                            Manifest { id: name.clone(), name: nm, version: old.version, description: old.description, kind: old.kind, category: "other".into(), ..Default::default() },
+                            format!("плагин повреждён: {why}"),
+                        )
+                    }
+                };
+                let builtin = if broken.is_empty() && m.kind == "module" {
+                    builtins.iter().find(|manifest| manifest.id == m.id)
+                } else { None };
+                let builtin_state = builtin.is_some();
+                if let Some(manifest) = builtin { m = manifest.clone(); }
+                let later = broken.is_empty() && m.needs_newer_core();
+                let err = if later { format!("заработает после обновления Джарвиса до {}", m.min_core) } else { broken.clone() };
+                let state = g.state_mut(&m.id);
+                if builtin_state {
+                    state.source = "core".into();
+                    state.official = true;
+                }
+                let enabled = state.enabled;
+                if enabled && !later && broken.is_empty() {
+                    to_start.push(m.id.clone());
+                }
+                g.plugins.insert(m.id.clone(), Plugin { manifest: m, dir, rt: None, err });
+            }
+            let pending_restore: std::collections::BTreeSet<String> = std::fs::read(
+                self.data_dir.join(jarvis_station::backup::RESTORE_PLUGINS_FILE),
+            )
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<jarvis_station::backup::BackupPlugin>>(&b).ok())
+            .into_iter()
+            .flatten()
+            .map(|p| p.id)
+            .collect();
+            let ids: Vec<String> = g.state.keys().cloned().collect();
+            for id in ids {
+                // папку плагина удалили — забыть (кроме отметки «удалён руками» и отложенного восстановления бэкапа)
+                if modules::is_embedded(&id)
+                    || (!g.plugins.contains_key(&id)
+                        && !g.state[&id].removed
+                        && !pending_restore.contains(&id))
+                {
+                    g.state.remove(&id);
+                }
+            }
+            if readable {
+                self.sweep_data(|id| {
+                    g.plugins.contains_key(id) || pending_restore.contains(id) || self.dir().join(format!("{id}.old")).exists()
+                });
+            }
+            self.save(&g);
+            self.sync_wake_training(&g);
+        }
+        to_start
+    }
+
+    pub async fn start(self: &Arc<Self>, id: &str) {
+        let (m, dir, settings) = {
+            let mut g = self.inner.lock().unwrap();
+            let Some(p) = g.plugins.get(id) else { return };
+            let (m, dir) = (p.manifest.clone(), p.dir.clone());
+            if m.needs_newer_core() {
+                g.plugins.get_mut(id).unwrap().err = format!("заработает после обновления Джарвиса до {}", m.min_core);
+                return;
+            }
+            let settings = g.settings_of(id);
+            (m, dir, settings)
+        };
+        let res: Result<Runtime, String> = match m.kind.as_str() {
+            "rust" if modules::built_in(&m.id) => {
+                if self.official(id) {
+                    official::Official::start(m.clone(), &dir, Arc::downgrade(self), settings).await.map(Runtime::Official)
+                } else {
+                    Err("Это имя зарезервировано для официального плагина".into())
+                }
+            }
+            "rust" => process::Process::start(&m, &dir, Arc::downgrade(self), (self.hooks.info)(), settings).await.map(Runtime::Process),
+            "module" => {
+                #[cfg(feature = "native-plugins")]
+                let custom = native_addon::entries().find(|(manifest, _)| manifest.id == id).map(|(_, entry)| entry);
+                #[cfg(feature = "native-plugins")]
+                if let Some(entry) = custom {
+                    native_addon::Native::start(entry, &m, self, id, dir, settings).map(|n| Runtime::Native(Arc::new(n)))
+                } else {
+                    Err("Эта сборка не включает встроенный модуль".into())
+                }
+                #[cfg(not(feature = "native-plugins"))]
+                Err("Эта сборка не включает встроенный модуль".into())
+            },
+            #[cfg(feature = "lua")]
+            "lua" if modules::official_lua_service(&m.id) && !self.official(id) => {
+                Err("Это имя зарезервировано для официального плагина".into())
+            }
+            #[cfg(feature = "lua")]
+            "lua" => lua::Script::start(self.clone(), m.clone(), dir, settings).await.map(Runtime::Lua),
+            #[cfg(not(feature = "lua"))]
+            "lua" => Err("Эта сборка не включает Lua: включите модуль lua при сборке".into()),
+            k => Err(format!("неизвестный вид плагина {k}")),
+        };
+        let mut g = self.inner.lock().unwrap();
+        let Some(p) = g.plugins.get_mut(id) else { return };
+        match res {
+            Ok(rt) => {
+                p.manifest = m.clone();
+                p.rt = Some(rt);
+                p.err.clear();
+                log::info!("плагины: {id} {} запущен", m.version);
+            }
+            Err(e) => {
+                p.rt = None;
+                log::info!("плагины: {id} не запустился: {e}");
+                p.err = e;
+            }
+        }
+        self.sync_wake_training(&g);
+        if m.provides("vpn") {
+            self.vpn_changed.notify_one();
+        }
+    }
+
+    /// Ночное обслуживание: поднять включённые, но не работающие плагины и убрать недокачанные архивы.
+    /// Возвращает поднятые и так и не поднявшиеся.
+    pub async fn night_care(self: &Arc<Self>) -> (Vec<String>, Vec<String>) {
+        let _operation = self.install_lock.lock().await;
+        for entry in std::fs::read_dir(self.dir()).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().ends_with(".dl.zip") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let (mut revived, mut dead) = (Vec::new(), Vec::new());
+        for id in self.fallen() {
+            self.stop(&id).await;
+            self.start(&id).await;
+            if self.fallen().contains(&id) { dead.push(id) } else { revived.push(id) }
+        }
+        (revived, dead)
+    }
+
+    /// Включённые плагины, которые должны работать, но не работают.
+    fn fallen(&self) -> Vec<String> {
+        let g = self.inner.lock().unwrap();
+        g.plugins
+            .iter()
+            .filter(|(id, p)| {
+                g.state.get(*id).is_some_and(|s| s.enabled)
+                    && !p.manifest.needs_newer_core()
+                    && !p.err.starts_with("плагин повреждён")
+                    && !p.rt.as_ref().is_some_and(Runtime::running)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub async fn stop(&self, id: &str) {
+        let (rt, music_manifest, vpn) = {
+            let mut g = self.inner.lock().unwrap();
+            let vpn = g.plugins.get(id).is_some_and(|p| p.manifest.provides("vpn"));
+            let (rt, music_manifest) = match g.plugins.get_mut(id) {
+                Some(p) => {
+                    let rt = p.rt.take();
+                    let mm = (p.manifest.provides("music") || p.manifest.provides("youtube"))
+                        .then(|| p.manifest.clone());
+                    (rt, mm)
+                }
+                None => (None, None),
+            };
+            self.sync_wake_training(&g);
+            (rt, music_manifest, vpn)
+        };
+        if let Some(rt) = rt {
+            rt.stop().await;
+            if let Some(manifest) = music_manifest {
+                (self.hooks.event)(&manifest, "exit", Value::Null);
+            }
+        }
+        if vpn {
+            self.vpn_changed.notify_one();
+        }
+    }
+
+    pub fn running_ids(&self) -> Vec<String> {
+        self.inner.lock().unwrap().plugins.iter()
+            .filter(|(_, p)| p.rt.as_ref().is_some_and(Runtime::running))
+            .map(|(id, _)| id.clone()).collect()
+    }
+
+    pub async fn stop_all(&self) {
+        let rts: Vec<Runtime> = {
+            let mut g = self.inner.lock().unwrap();
+            let rts = g.plugins.values_mut().filter_map(|p| p.rt.take()).collect();
+            self.sync_wake_training(&g);
+            rts
+        };
+        for rt in rts {
+            rt.stop().await;
+        }
+        let builtins: Vec<_> = std::mem::take(&mut *self.builtins.lock().unwrap()).into_values().collect();
+        for rt in builtins {
+            rt.stop().await;
+        }
+    }
+
+    /// Запущенные плагины по алфавиту id (при одинаковых именах инструментов побеждает первый).
+    pub fn running(&self) -> Vec<Runtime> {
+        self.inner.lock().unwrap().plugins.values().filter_map(|p| p.rt.clone()).collect()
+    }
+
+    // Scenarios must never fall through to a different plugin or the assistant.
+    fn scenario_target(p: &Plugin) -> Option<&Runtime> {
+        let commands = p.manifest.provides("commands")
+            || p.manifest.permissions.iter().any(|perm| perm == "commands");
+        p.rt.as_ref().filter(|rt| commands && rt.running())
+    }
+
+    pub fn scenario_targets(&self) -> Vec<Value> {
+        self.inner.lock().unwrap().plugins.iter()
+            .filter(|(_, p)| Self::scenario_target(p).is_some())
+            .map(|(id, p)| json!({"id": id, "name": p.manifest.name})).collect()
+    }
+
+    pub async fn scenario_command(&self, id: &str, text: &str) -> Result<Option<Value>, String> {
+        let rt = self.inner.lock().unwrap().plugins.get(id)
+            .and_then(Self::scenario_target).cloned()
+            .ok_or_else(|| format!("Плагин {id} выключен или не поддерживает команды"))?;
+        match rt.command_outcome_state(text).await {
+            (CommandOutcome::Handled(_), state) => Ok(state),
+            _ => Err(format!("Плагин {id} не принял команду")),
+        }
+    }
+
+    pub fn wake_training(&self) -> bool {
+        self.wake_training_cached.load(Ordering::Acquire)
+    }
+
+    pub fn supports_chat(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().plugins.get(id)
+            .and_then(|plugin| plugin.rt.as_ref())
+            .is_some_and(Runtime::supports_chat)
+    }
+
+    pub fn supports_stt(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().plugins.get(id)
+            .and_then(|plugin| plugin.rt.as_ref())
+            .is_some_and(Runtime::supports_stt)
+    }
+
+    pub fn supports_tts(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().plugins.get(id)
+            .and_then(|plugin| plugin.rt.as_ref())
+            .is_some_and(Runtime::supports_tts)
+    }
+
+    /// Своя SVG-иконка установленного плагина, если она есть и безопасна.
+    pub fn icon_svg(&self, id: &str) -> Option<Vec<u8>> {
+        let (dir, icon) = {
+            let g = self.inner.lock().unwrap();
+            let p = g.plugins.get(id)?;
+            (p.dir.clone(), p.manifest.icon.clone())
+        };
+        if !icon_file(&icon) {
+            return None;
+        }
+        let path = dir.join(&icon);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > ICON_MAX as u64 {
+            return None;
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        safe_svg(&bytes).then_some(bytes)
+    }
+
+    /// Запущенный плагин-провайдер Realtime (#137).
+    pub fn realtime_provider(&self, id: &str) -> Result<Runtime, String> {
+        let g = self.inner.lock().unwrap();
+        let p = g.plugins.get(id).ok_or_else(|| format!("Плагин «{id}» не установлен"))?;
+        if !p.manifest.provides("realtime") {
+            return Err(format!("Плагин «{}» не умеет Realtime", p.manifest.name));
+        }
+        p.rt.clone()
+            .filter(Runtime::running)
+            .ok_or_else(|| format!("Включите плагин «{}» в «Плагинах»", p.manifest.name))
+    }
+
+    pub fn supports_realtime(&self, id: &str) -> bool {
+        self.realtime_provider(id).is_ok()
+    }
+
+    /// Установленные Realtime-провайдеры для выбора движка (и выключенные: профиль их помнит).
+    pub fn realtime_plugins(&self) -> Vec<Value> {
+        let installed = self.inner.lock().unwrap();
+        installed.plugins.values().filter(|plugin| plugin.manifest.provides("realtime"))
+            .map(|plugin| json!({
+                "id": plugin.manifest.id,
+                "name": plugin.manifest.name,
+                "running": plugin.rt.as_ref().is_some_and(Runtime::running),
+            }))
+            .collect()
+    }
+
+    pub fn text_plugins(&self) -> Vec<Value> {
+        let installed = self.inner.lock().unwrap();
+        installed.plugins.values().filter(|plugin| plugin.rt.as_ref().is_some_and(Runtime::supports_chat))
+            .map(|plugin| json!({"id": plugin.manifest.id, "name": plugin.manifest.name})).collect()
+    }
+
+    pub fn stt_plugins(&self) -> Vec<Value> {
+        let installed = self.inner.lock().unwrap();
+        installed.plugins.values().filter(|plugin| plugin.rt.as_ref().is_some_and(Runtime::supports_stt))
+            .map(|plugin| json!({"id": plugin.manifest.id, "name": plugin.manifest.name})).collect()
+    }
+
+    pub fn tts_plugins(&self) -> Vec<Value> {
+        let installed = self.inner.lock().unwrap();
+        installed.plugins.values().filter(|plugin| plugin.rt.as_ref().is_some_and(Runtime::supports_tts))
+            .map(|plugin| json!({"id": plugin.manifest.id, "name": plugin.manifest.name})).collect()
+    }
+
+    /// Запущенные музыкальные провайдеры (с `provides: ["music"]` или `["youtube"]`).
+    pub fn music_providers(&self) -> Vec<MusicProvider> {
+        let installed = self.inner.lock().unwrap();
+        let mut out: Vec<MusicProvider> = installed
+            .plugins
+            .values()
+            .filter_map(|plugin| {
+                let runtime = plugin.rt.as_ref()?;
+                if !runtime.supports_music(&plugin.manifest) {
+                    return None;
+                }
+                let saved = installed.state.get(&plugin.manifest.id).map(|s| &s.settings);
+                let ready = plugin.manifest.settings.iter().filter(|s| s.required).all(|s| {
+                    saved.and_then(|v| v.get(&s.key)).or(s.default.as_ref()).is_some_and(|v| match v {
+                        Value::Null => false,
+                        Value::String(text) => !text.trim().is_empty(),
+                        _ => true,
+                    })
+                });
+                Some(MusicProvider {
+                    id: plugin.manifest.id.clone(),
+                    name: plugin.manifest.name.clone(),
+                    runtime: runtime.clone(),
+                    pushes_state: runtime.pushes_music_state(),
+                    ready,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| (a.id != "youtube").cmp(&(b.id != "youtube")).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
+    pub fn has_music_provider(&self) -> bool {
+        let installed = self.inner.lock().unwrap();
+        installed
+            .plugins
+            .values()
+            .any(|plugin| plugin.rt.as_ref().is_some_and(|rt| rt.supports_music(&plugin.manifest)))
+    }
+
+    pub fn music_provider(&self, id: &str) -> Option<MusicProvider> {
+        self.music_providers().into_iter().find(|p| p.id == id)
+    }
+
+    pub async fn plugin_chat(&self, id: &str, request: Value) -> Result<Value, String> {
+        let runtime = {
+            let installed = self.inner.lock().unwrap();
+            installed.plugins.get(id).and_then(|plugin| plugin.rt.as_ref())
+                .filter(|runtime| runtime.supports_chat()).cloned()
+                .ok_or_else(|| format!("Включите текстовый плагин «{id}» в «Подключениях»"))?
+        };
+        let result = match runtime {
+            Runtime::Process(plugin) => plugin.request("llm.chat", request, Duration::from_secs(30)).await,
+            #[cfg(feature = "lua")]
+            Runtime::Lua(script) => script.chat(request).await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(plugin) => plugin.request("llm.chat", request, Duration::from_secs(30)).await,
+            _ => return Err("Плагин не поддерживает текстовые запросы".into()),
+        };
+        result.map_err(|error| clip(&error, 300))
+    }
+
+    pub async fn plugin_stt(&self, id: &str, request: Value) -> Result<Value, String> {
+        let runtime = {
+            let installed = self.inner.lock().unwrap();
+            installed.plugins.get(id).and_then(|plugin| plugin.rt.as_ref())
+                .filter(|runtime| runtime.supports_stt()).cloned()
+                .ok_or_else(|| format!("Включите плагин распознавания «{id}» в «Подключениях»"))?
+        };
+        let result = match runtime {
+            Runtime::Process(plugin) => plugin.request("stt.transcribe", request, Duration::from_secs(45)).await,
+            #[cfg(feature = "lua")]
+            Runtime::Lua(script) => script.transcribe(request).await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(plugin) => plugin.request("stt.transcribe", request, Duration::from_secs(45)).await,
+            _ => return Err("Плагин не поддерживает распознавание речи".into()),
+        };
+        result.map_err(|error| clip(&error, 300))
+    }
+
+    pub async fn plugin_tts(&self, id: &str, request: Value) -> Result<Value, String> {
+        let runtime = {
+            let installed = self.inner.lock().unwrap();
+            installed.plugins.get(id).and_then(|plugin| plugin.rt.as_ref())
+                .filter(|runtime| runtime.supports_tts()).cloned()
+                .ok_or_else(|| format!("Включите плагин озвучки «{id}» в «Подключениях»"))?
+        };
+        let result = match runtime {
+            Runtime::Process(plugin) => plugin.request("tts.speak", request, Duration::from_secs(60)).await,
+            #[cfg(feature = "lua")]
+            Runtime::Lua(script) => script.speak(request).await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(plugin) => plugin.request("tts.speak", request, Duration::from_secs(60)).await,
+            _ => return Err("Плагин не поддерживает озвучку".into()),
+        };
+        result.map_err(|error| clip(&error, 300))
+    }
+
+    pub async fn plugin_tts_voices(&self, id: &str) -> Result<Value, String> {
+        let runtime = {
+            let installed = self.inner.lock().unwrap();
+            installed.plugins.get(id).and_then(|plugin| plugin.rt.as_ref())
+                .filter(|runtime| runtime.supports_tts()).cloned()
+                .ok_or_else(|| format!("Включите плагин озвучки «{id}» в «Подключениях»"))?
+        };
+        let result = match runtime {
+            Runtime::Process(plugin) => plugin.request("tts.voices", Value::Null, Duration::from_secs(20)).await,
+            #[cfg(feature = "lua")]
+            Runtime::Lua(script) => script.voices().await,
+            #[cfg(feature = "native-plugins")]
+            Runtime::Native(plugin) => plugin.request("tts.voices", Value::Null, Duration::from_secs(20)).await,
+            _ => return Ok(json!([])),
+        };
+        match result {
+            Ok(Value::Array(items)) => Ok(Value::Array(items)),
+            Ok(v) if v["voices"].is_array() => Ok(v["voices"].clone()),
+            Ok(_) => Ok(json!([])),
+            Err(error) => {
+                let lower = error.to_ascii_lowercase();
+                if lower.contains("не поддерживает") || lower.contains("unsupported") || lower.contains("unknown method") {
+                    Ok(json!([]))
+                } else {
+                    Err(clip(&error, 300))
+                }
+            }
+        }
+    }
+
+    pub fn tools(&self) -> Vec<Value> {
+        self.tools_except(None)
+    }
+
+    pub fn tools_except(&self, skip_id: Option<&str>) -> Vec<Value> {
+        let running: Vec<Runtime> = {
+            let g = self.inner.lock().unwrap();
+            g.plugins
+                .iter()
+                .filter_map(|(id, p)| (skip_id != Some(id.as_str())).then(|| p.rt.clone()).flatten())
+                .collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut out = vec![];
+        for rt in running {
+            for mut t in rt.tools() {
+                tidy_schema(&mut t["parameters"]);
+                let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                if !name.is_empty() && seen.insert(name) {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
+
+    pub async fn call_tool(&self, name: &str, args: &str) -> Option<String> {
+        for rt in self.running() {
+            if let Some(r) = rt.call_tool(name, args).await {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    /// Быстрые команды плагинов: Some(ответ) — фраза разобрана без модели.
+    pub async fn command(&self, text: &str) -> Option<String> {
+        self.command_outcome(text, None).await.into_option()
+    }
+
+    pub async fn command_except(&self, text: &str, skip_id: Option<&str>) -> Option<String> {
+        self.command_outcome(text, skip_id).await.into_option()
+    }
+
+    pub async fn command_outcome(&self, text: &str, skip_id: Option<&str>) -> CommandOutcome {
+        self.command_outcome_detail(text, skip_id).await.0
+    }
+
+    /// Быстрая команда плагинов и кто её выполнил: (id плагина, его `state`, если прислал).
+    pub async fn command_outcome_detail(
+        &self,
+        text: &str,
+        skip_id: Option<&str>,
+    ) -> (CommandOutcome, Option<(String, Option<Value>)>) {
+        self.command_outcome_detail_with_speaker(text, skip_id, None).await
+    }
+
+    pub async fn command_outcome_detail_with_speaker(
+        &self,
+        text: &str,
+        skip_id: Option<&str>,
+        speaker: Option<&crate::bio::SpeakerMatch>,
+    ) -> (CommandOutcome, Option<(String, Option<Value>)>) {
+        let running: Vec<(String, Runtime)> = {
+            let g = self.inner.lock().unwrap();
+            g.plugins
+                .iter()
+                .filter_map(|(id, p)| (skip_id != Some(id.as_str())).then(|| p.rt.clone().map(|rt| (id.clone(), rt))).flatten())
+                .collect()
+        };
+        let mut passthrough = false;
+        for (id, rt) in running {
+            let request = if id == "weather" {
+                crate::fastcmd::home_weather(text).unwrap_or(text)
+            } else { text };
+            match rt.command_outcome_state_with_speaker(request, speaker).await {
+                (CommandOutcome::Handled(a), state) => {
+                    if id == "weather" {
+                        crate::led::show_weather_text(&a);
+                    }
+                    return (CommandOutcome::Handled(a), Some((id, state)));
+                }
+                (CommandOutcome::Passthrough, _) => passthrough = true,
+                (CommandOutcome::None, _) => {}
+            }
+        }
+        if passthrough {
+            (CommandOutcome::Passthrough, None)
+        } else {
+            (CommandOutcome::None, None)
+        }
+    }
+
+    /// Разослать событие жизненного цикла диалога всем запущенным подписчикам без блокировки.
+    pub fn emit_event(&self, payload: Value) {
+        let runtimes: Vec<Runtime> = {
+            let g = self.inner.lock().unwrap();
+            g.plugins
+                .values()
+                .filter_map(|p| p.rt.clone())
+                .filter(|rt| rt.running())
+                .collect()
+        };
+        for rt in runtimes {
+            rt.emit_event(&payload);
+        }
+    }
+
+    /// Запущенный провайдер cap: отдельный процесс или выбранный встроенный Rust-модуль.
+    pub fn provider(&self, cap: &str) -> Result<Runtime, String> {
+        self.provider_named(cap).map(|(_,runtime)|runtime)
+    }
+    fn provider_named(&self,cap:&str)->Result<(String,Runtime),String> {
+        if modules::is_embedded(cap) {
+            return Ok((cap.to_owned(), self.builtin_provider(cap)?));
+        }
+        let g = self.inner.lock().unwrap();
+        // Выбранный отдельный модуль владеет подключением и после выключения:
+        // старый объединённый плагин не должен незаметно включать его обратно.
+        let dedicated = g.plugins.contains_key(cap) || g.state.get(cap).is_some_and(|s|s.removed);
+        let mut found = None;
+        let mut rank = None;
+        for p in g.plugins.values() {
+            if dedicated && p.manifest.id != cap {continue;}
+            if !p.manifest.provides(cap) {
+                continue;
+            }
+            if let Some(rt) = p.rt.as_ref().filter(|r| r.is_service()) {
+                let current=(p.manifest.id==cap,p.manifest.kind=="module",g.state.get(&p.manifest.id).is_some_and(|s|s.official));
+                if rank.is_none_or(|r|current>r) {
+                    rank=Some(current);
+                    found = Some((p.manifest.id.clone(),rt.clone()));
+                }
+            }
+        }
+        found.ok_or_else(|| format!("нет запущенного плагина «{cap}»"))
+    }
+    /// Панели нужен выбранный провайдер, включая намеренно выключенный отдельный модуль.
+    pub fn service_providers(&self)->Value {
+        let mut out=Map::new();
+        for (service,cap) in [("yandex","yandexhome"),("homeassistant","homeassistant"),("xiaomi","xiaomi"),("smartlife","smartlife")] {
+            let selected=self.provider_named(cap).ok().map(|(id,_)|id);
+            let available=selected.is_some();
+            let plugin=selected.unwrap_or_else(||{let g=self.inner.lock().unwrap();if g.plugins.contains_key(cap) || g.state.get(cap).is_some_and(|s|s.removed) {cap.into()}else{"home".into()}});
+            out.insert(service.into(),json!({"plugin":plugin,"available":available}));
+        }
+        Value::Object(out)
+    }
+
+    pub async fn set_enabled(self: &Arc<Self>, id: &str, on: bool) -> Result<(), String> {
+        let _operation = self.install_lock.lock().await;
+        let was = {
+            let mut g = self.inner.lock().unwrap();
+            if !g.plugins.contains_key(id) {
+                return Err("нет такого плагина".into());
+            }
+            let st = g.state_mut(id);
+            let was = st.enabled;
+            st.enabled = on;
+            self.save(&g);
+            self.sync_wake_training(&g);
+            was
+        };
+        if on && !was {
+            self.start(id).await;
+        }
+        if !on && was {
+            self.stop(id).await;
+        }
+        Ok(())
+    }
+
+    /// Сохранить настройки плагина. Пустой пароль — оставить прежний (панель не видит ключи целиком).
+    /// Настройки плагина с умолчаниями из манифеста (официальным плагинам ядро передаёт их в запросах).
+    pub fn settings(&self, id: &str) -> Map<String, Value> {
+        self.inner.lock().unwrap().settings_of(id)
+    }
+
+    pub fn set_settings(&self, id: &str, input: &Map<String, Value>) -> Result<(), String> {
+        let (settings, rt) = {
+            let mut g = self.inner.lock().unwrap();
+            let Some(p) = g.plugins.get(id) else { return Err("нет такого плагина".into()) };
+            let defs = p.manifest.settings.clone();
+            let mut updates = Vec::new();
+            for s in &defs {
+                let Some(v) = input.get(&s.key) else { continue };
+                if s.kind == "password" {
+                    if v.is_null() {
+                        updates.push((s.key.clone(), None));
+                        continue;
+                    }
+                    if let Some(text) = v.as_str() {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            updates.push((s.key.clone(), Some(Value::String(trimmed.to_string()))));
+                        }
+                    }
+                    continue;
+                }
+                if is_collection_kind(&s.kind) {
+                    updates.push((s.key.clone(), Some(validate_setting_value(s, v, 0)?)));
+                    continue;
+                }
+                if s.kind == "range" {
+                    updates.push((s.key.clone(), Some(validate_setting_value(s, v, 0)?)));
+                    continue;
+                }
+                if s.kind == "select" && !s.options.is_empty() && !s.options.iter().any(|o| Some(o.as_str()) == v.as_str()) {
+                    return Err(format!("«{}»: нет такого варианта", s.label));
+                }
+                updates.push((s.key.clone(), Some(v.clone())));
+            }
+            let st = g.state_mut(id);
+            for (k, val) in updates {
+                match val {
+                    Some(v) => { st.settings.insert(k, v); }
+                    None => { st.settings.remove(&k); }
+                }
+            }
+            self.save(&g);
+            let rt = g.plugins.get(id).and_then(|p| p.rt.clone());
+            (g.settings_of(id), rt)
+        };
+        if let Some(rt) = rt {
+            rt.configure(settings);
+        }
+        Ok(())
+    }
+
+    pub async fn uninstall(&self, id: &str) -> Result<(), String> {
+        let _operation = self.install_lock.lock().await;
+        let (dir, rt, api) = self.inner.lock().unwrap().plugins.get(id)
+            .map(|p| (p.dir.clone(), p.rt.clone(), p.manifest.api)).ok_or("нет такого плагина")?;
+        if let Some(rt) = rt
+            && let Err(error) = rt.uninstall(api).await
+        {
+            log::info!("плагин {id}: уборка перед удалением: {}", clip(&error, 200));
+        }
+        self.stop(id).await;
+        for path in [dir, self.dir().join(format!("{id}.old")), self.dir().join(format!("{id}.tmp"))] {
+            std::fs::remove_dir_all(path).or_else(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
+            }).map_err(|error| error.to_string())?;
+        }
+        self.forget_data(id).map_err(|error| error.to_string())?;
+        let mut g = self.inner.lock().unwrap();
+        g.plugins.remove(id);
+        for state in g.state.values_mut() {
+            if state.wake_access.as_ref().is_some_and(|grant| grant.stt == id) {
+                state.wake_access = None;
+            }
+        }
+        match g.state.get(id).cloned() {
+            Some(st) if st.official => {
+                g.state.insert(id.into(), PluginState { removed: true, enabled: false, source: st.source, official: true, ..Default::default() });
+            }
+            _ => {
+                g.state.remove(id);
+            }
+        }
+        self.save(&g);
+        self.sync_wake_training(&g);
+        log::info!("плагины: удалён {id}");
+        Ok(())
+    }
+
+    /// Список установленных плагинов для манифеста резервной копии.
+    pub fn backup_plugins(&self) -> Vec<jarvis_station::backup::BackupPlugin> {
+        let g = self.inner.lock().unwrap();
+        g.plugins
+            .values()
+            .filter(|p| !modules::is_embedded(&p.manifest.id))
+            .map(|p| {
+                let st = g.state.get(&p.manifest.id);
+                jarvis_station::backup::BackupPlugin {
+                    id: p.manifest.id.clone(),
+                    kind: p.manifest.kind.clone(),
+                    source: st.map(|s| s.source.clone()).unwrap_or_default(),
+                    official: st.is_some_and(|s| s.official),
+                    version: p.manifest.version.clone(),
+                    enabled: st.is_some_and(|s| s.enabled),
+                }
+            })
+            .collect()
+    }
+
+    /// Переустановить недостающие Rust-плагины, сохранённые в restore-plugins.json после восстановления бэкапа.
+    pub async fn restore_pending_plugins(self: &Arc<Self>) {
+        let path = self.data_dir.join(jarvis_station::backup::RESTORE_PLUGINS_FILE);
+        let Ok(raw) = std::fs::read(&path) else {
+            return;
+        };
+        let Ok(mut pending) =
+            serde_json::from_slice::<Vec<jarvis_station::backup::BackupPlugin>>(&raw)
+        else {
+            let _ = std::fs::remove_file(&path);
+            return;
+        };
+        if pending.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        // VPN ставим первым, чтобы последующие загрузки могли идти через настроенный туннель при необходимости.
+        pending.sort_by_key(|p| if p.id == "vpn" { (0, p.id.clone()) } else { (1, p.id.clone()) });
+
+        let mut remaining = Vec::new();
+        for p in pending {
+            let already = self.inner.lock().unwrap().plugins.contains_key(&p.id);
+            if already {
+                continue;
+            }
+            let res: Result<(), String> = if compiled_modules().iter().any(|m| m == &p.id) {
+                self.install_module(&p.id).await.map(|_| ())
+            } else if catalog::valid_repo(&p.source) {
+                let req = install::InstallRequest {
+                    id: p.id.clone(),
+                    repo: p.source.clone(),
+                    expected_version: String::new(),
+                    update: false,
+                };
+                self.install_repo(&req, || true).await.map(|_| ())
+            } else {
+                Err("нет репозитория источника".into())
+            };
+            match res {
+                Ok(()) => {
+                    if !p.enabled {
+                        let _ = self.set_enabled(&p.id, false).await;
+                    }
+                    log::info!("бэкап: переустановлен плагин {}", p.id);
+                    if p.id == "vpn" {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+                Err(err) => {
+                    log::warn!("бэкап: не удалось переустановить плагин {}: {}", p.id, err);
+                    remaining.push(p);
+                }
+            }
+        }
+        if remaining.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else if let Ok(data) = serde_json::to_vec_pretty(&remaining) {
+            let _ = crate::settings::write_atomic(&path, &data, 0o600);
+        }
+    }
+
+    /// Для панели: установленные плагины, их настройки (ключи — только хвостом) и состояние.
+    pub fn list(&self) -> Vec<Value> {
+        let mut rows = vec![];
+        {
+            let mut g = self.inner.lock().unwrap();
+            let ids: Vec<String> = g.plugins.keys().cloned().collect();
+            for id in ids {
+                let mut vals = g.settings_of(&id);
+                let st = g.state_mut(&id).clone();
+                let p = &g.plugins[&id];
+                for s in p.manifest.settings.iter().filter(|s| s.kind == "password") {
+                    if let Some(v) = vals.get(&s.key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                        let chars: Vec<char> = v.chars().collect();
+                        let tail: String = if chars.len() <= 8 {
+                            String::new()
+                        } else {
+                            chars[chars.len() - 4..].iter().collect()
+                        };
+                        vals.insert(s.key.clone(), format!("•••{tail}").into());
+                    }
+                }
+                rows.push((p.manifest.clone(), st, p.rt.clone(), p.err.clone(), p.dir.clone(), vals));
+            }
+        }
+        let mut out: Vec<Value> = rows
+            .into_iter()
+            .map(|(m, st, rt, err, dir, vals)| {
+                let mut v = serde_json::to_value(&m).unwrap_or(json!({}));
+                let o = v.as_object_mut().unwrap();
+                o.insert("enabled".into(), st.enabled.into());
+                o.insert("running".into(), rt.as_ref().is_some_and(Runtime::running).into());
+                o.insert("official".into(), st.official.into());
+                o.insert("source".into(), st.source.into());
+                if !err.is_empty() {
+                    o.insert("error".into(), err.into());
+                }
+                if let Some(s) = rt.map(|r| r.status()).filter(|s| !s.is_empty()) {
+                    o.insert("status".into(), s.into());
+                }
+                o.insert("values".into(), Value::Object(vals));
+                o.insert("size".into(), dir_size(&dir).into());
+                v
+            })
+            .collect();
+        out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        out
+    }
+
+    /// Коротко для /api/state: какие плагины стоят и включены.
+    pub fn summary(&self) -> Value {
+        let g = self.inner.lock().unwrap();
+        let inst: Vec<&String> = g.plugins.keys().collect();
+        let on: Vec<&String> = g.plugins.keys().filter(|id| g.state.get(*id).is_some_and(|s| s.enabled)).collect();
+        json!({"installed": inst, "enabled": on, "builtin": modules::EMBEDDED_VOICE_IDS})
+    }
+
+
+}
+
+pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
+    let b = std::fs::read(dir.join("plugin.json")).map_err(|e| e.to_string())?;
+    let m: Manifest = serde_json::from_slice(&b).map_err(|e| format!("plugin.json: {e}"))?;
+    m.validate()?;
+    Ok(m)
+}
+
+pub fn dir_size(dir: &Path) -> u64 {
+    let mut n = 0;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => n += dir_size(&e.path()),
+                Ok(_) => n += e.metadata().map(|m| m.len()).unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
+pub fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n).collect::<String>() + "…" }
+}
+
+pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn empty_lua_lists_do_not_break_tool_schemas() {
+        let mut schema = json!({"type":"object","required":{},"properties":{
+            "required":{"type":"string","enum":{}},
+            "kind":{"type":"string","enum":["a","b"]},
+            "list":{"type":"array","items":{"type":"object","properties":[],"required":{}}}
+        },"anyOf":[]});
+        tidy_schema(&mut schema);
+        assert_eq!(schema, json!({"type":"object","properties":{
+            "required":{"type":"string"},
+            "kind":{"type":"string","enum":["a","b"]},
+            "list":{"type":"array","items":{"type":"object","properties":{}}}
+        }}));
+        let good = json!({"type":"object","properties":{"q":{"type":"string"}},"required":["q"],"additionalProperties":false});
+        let mut same = good.clone();
+        tidy_schema(&mut same);
+        assert_eq!(same, good);
+    }
+
+    #[test]
+    fn plugin_svg_icons_are_names_in_root_and_inert() {
+        assert!(icon_file("icon.svg") && icon_file("tree-lights_2.svg"));
+        assert!(!icon_file("../icon.svg") && !icon_file("Icon.svg") && !icon_file(".svg") && !icon_file("bolt"));
+        let ok = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2l3 7h-6z"/></svg>"#;
+        assert!(safe_svg(ok));
+        assert!(safe_svg(b"<?xml version=\"1.0\"?>\n<svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"4\" fill=\"none\" stroke-width=\"1.5\"/></svg>"));
+        for bad in [
+            &b"<svg><script>alert(1)</script></svg>"[..],
+            b"<svg onload=\"alert(1)\"></svg>",
+            b"<svg><a href=\"javascript:alert(1)\">x</a></svg>",
+            b"<svg><image href=\"https://evil.example/x.png\"/></svg>",
+            b"<svg><foreignObject><div/></foreignObject></svg>",
+            b"<html><svg/></html>",
+        ] {
+            assert!(!safe_svg(bad), "{}", String::from_utf8_lossy(bad));
+        }
+    }
+    use super::*;
+
+    #[test]
+    fn tls_roots_accept_only_the_known_root() {
+        let mut m = Manifest {
+            id: "gigachat".into(),
+            name: "GigaChat".into(),
+            kind: "lua".into(),
+            main: "main.lua".into(),
+            category: "assistant".into(),
+            tls_roots: vec!["russian_trusted".into()],
+            ..Default::default()
+        };
+        assert_eq!(m.validate(), Ok(()));
+        m.tls_roots = vec!["any".into()];
+        assert!(m.validate().unwrap_err().contains("tls_roots"));
+        let parsed: Manifest = serde_json::from_value(json!({"id":"x1","tls_roots":["russian_trusted"]})).unwrap();
+        assert_eq!(parsed.tls_roots, ["russian_trusted"]);
+    }
+
+    #[test]
+    fn network_allow_normalizes_ports_and_checks_extreme_prefixes() {
+        let permit = |host, rule: &str| permitted_host(host, "https://example.org", &[rule.into()]);
+        assert!(permit("example.org", "https://example.org:443"));
+        assert!(!permit("example.org", "http://example.org:80"));
+        assert!(permit("192.0.2.4", "0.0.0.0/0"));
+        assert!(!permit("example.org", "0.0.0.0/0"));
+        assert!(!permit("192.0.2.5", "192.0.2.4/32"));
+        assert!(permit("[2001:db8::4]", "::/0"));
+        assert!(permit("[2001:db8::4]", "2001:db8::4/128"));
+        assert!(!permit("[2001:db8::5]", "2001:db8::4/128"));
+        for bad in ["not*a.host", "example.org:443", "https://me@example.org",
+                    "https://example.org/../", "*.example..org", "https://*.example.org"] {
+            assert!(network_rule(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn network_allow_accepts_hosts_origins_wildcards_and_cidr() {
+        let manifest = |rules: Vec<&str>| Manifest {
+            id: "demo".into(),
+            name: "Demo".into(),
+            kind: "lua".into(),
+            main: "main.lua".into(),
+            category: "fun".into(),
+            network_allow: rules.into_iter().map(Into::into).collect(),
+            ..Default::default()
+        };
+        let ok = manifest(vec![
+            "api.example.com",
+            "*.example.com",
+            "https://api.example.com:8443",
+            "10.0.0.0/8",
+            "192.168.0.0/16",
+            "fd00::/8",
+            "::1/128",
+        ]);
+        assert_eq!(ok.validate(), Ok(()));
+        for rule in ["192.168.0.0/33", "1.2.3.4/", "/24", "2001:db8::/129", "10.0.0.0/x",
+                     "*", "*.", "https://", "https://api.example.com/v1"] {
+            assert!(
+                manifest(vec![rule]).validate().unwrap_err().contains("network_allow"),
+                "{rule}"
+            );
+        }
+        assert_eq!(manifest(Vec::new()).validate(), Ok(()));
+        let parsed: Manifest = serde_json::from_value(json!({"id":"x1","network_allow":["192.168.0.0/16"]})).unwrap();
+        assert_eq!(parsed.network_allow, ["192.168.0.0/16"]);
+    }
+
+    #[test]
+    fn ids_and_versions() {
+        assert!(valid_id("vpn") && valid_id("my-plugin2") && !valid_id("A") && !valid_id("-x") && !valid_id("x"));
+        assert!(newer("0.9.10", "0.9.9") && !newer("0.9.71", "0.9.71-rs") && newer("v1.0.0", "0.9.99"));
+        assert!(!valid_tool_name("smart_home") && valid_tool_name("coin_flip"));
+    }
+
+    #[tokio::test]
+    async fn embedded_voice_providers_work_and_clean_legacy_plugins() {
+        let dir = std::env::temp_dir().join(format!("jarvis-builtin-{}", crate::settings::rand_hex(6)));
+        for id in ["chatgpt", "gemini"] {
+            let legacy = dir.join("plugins").join(id);
+            std::fs::create_dir_all(&legacy).unwrap();
+            std::fs::write(
+                legacy.join("plugin.json"),
+                json!({"id":id,"name":id,"version":"0.1.0","kind":"rust","category":"assistant","main":"plugin","api":1,"provides":[id]}).to_string(),
+            ).unwrap();
+            std::fs::write(legacy.join("plugin"), b"old-binary").unwrap();
+        }
+        let mut st = BTreeMap::new();
+        st.insert("chatgpt", PluginState { official: true, ..Default::default() });
+        std::fs::write(dir.join("plugins.json"), serde_json::to_vec(&st).unwrap()).unwrap();
+
+        let host = Host::new(dir.clone(), Hooks::default());
+        host.load().await;
+        assert!(!dir.join("plugins/chatgpt").exists());
+        assert!(!dir.join("plugins/gemini").exists());
+        assert!(host.list().is_empty());
+
+        for id in modules::EMBEDDED_VOICE_IDS {
+            let rt = host.provider(id).unwrap();
+            assert!(rt.running());
+            assert!(rt.is_service());
+            assert!(host.official(id));
+        }
+        assert_eq!(host.provider("chatgpt").unwrap().request("login.status", Value::Null, Duration::from_secs(2)).await.unwrap(), Value::Null);
+        assert_eq!(host.summary()["builtin"], json!(modules::EMBEDDED_VOICE_IDS));
+
+        let fake_zip = install::tests::make_zip(&[
+            ("plugin.json", r#"{"id":"chatgpt","name":"Old","version":"0.2.5","kind":"rust","category":"assistant","main":"plugin","api":1,"provides":["chatgpt"]}"#),
+            ("plugin", "stub"),
+        ]);
+        match host.install(&fake_zip, crate::DEFAULT_REPO, true).await {
+            Err(err) => assert!(err.contains("встроен"), "{err}"),
+            Ok(_) => panic!("embedded provider zip must be rejected"),
+        }
+
+        host.stop_all().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_load_migrates_legacy_official_plugin_sources() {
+        let dir = std::env::temp_dir().join(format!("jarvis-migrate-{}", crate::settings::rand_hex(6)));
+        for id in ["yandexhome", "weather", "custom"] {
+            let pdir = dir.join("plugins").join(id);
+            std::fs::create_dir_all(&pdir).unwrap();
+            let (kind, main, provides) = if id == "yandexhome" {
+                ("lua", "main.lua", vec![id])
+            } else {
+                ("lua", "main.lua", vec![])
+            };
+            std::fs::write(
+                pdir.join("plugin.json"),
+                json!({
+                    "id": id,
+                    "name": id,
+                    "version": "0.1.0",
+                    "kind": kind,
+                    "category": "other",
+                    "main": main,
+                    "provides": provides
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(pdir.join("main.lua"), "return {}").unwrap();
+        }
+        let mut st = BTreeMap::new();
+        st.insert(
+            "yandexhome",
+            PluginState { official: true, source: "newfpv/YaJavis".into(), ..Default::default() },
+        );
+        st.insert(
+            "weather",
+            PluginState { official: true, source: "newfpv/YaJarvisTest".into(), ..Default::default() },
+        );
+        st.insert(
+            "custom",
+            PluginState { official: false, source: "other/repo".into(), ..Default::default() },
+        );
+        std::fs::write(dir.join("plugins.json"), serde_json::to_vec(&st).unwrap()).unwrap();
+
+        let host = Host::new(dir.clone(), Hooks::default());
+        host.load().await;
+        let listed = host.list();
+        let src_of = |id: &str| -> String {
+            listed
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()["source"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(src_of("yandexhome"), crate::DEFAULT_REPO);
+        assert_eq!(src_of("weather"), crate::DEFAULT_REPO);
+        assert_eq!(src_of("custom"), "other/repo");
+
+        let saved: BTreeMap<String, PluginState> =
+            serde_json::from_slice(&std::fs::read(dir.join("plugins.json")).unwrap()).unwrap();
+        assert_eq!(saved["yandexhome"].source, crate::DEFAULT_REPO);
+        assert_eq!(saved["weather"].source, crate::DEFAULT_REPO);
+        assert_eq!(saved["custom"].source, "other/repo");
+
+        host.stop_all().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn table_repeater_and_sequence_manifest_validation() {
+        let mut m = Manifest {
+            id: "android-tv".into(),
+            name: "Android TV".into(),
+            kind: "lua".into(),
+            main: "main.lua".into(),
+            category: "home".into(),
+            settings: serde_json::from_value(json!([{
+                "key": "commands",
+                "label": "Команды",
+                "type": "table",
+                "reorder": true,
+                "max_items": 50,
+                "columns": [
+                    {"key": "phrase", "label": "Фраза"},
+                    {"key": "reply", "label": "Ответ"}
+                ],
+                "fields": [
+                    {"key": "phrase", "label": "Голосовая команда", "type": "text", "section": "Распознавание"},
+                    {"key": "reply", "label": "Ответ", "type": "text", "section": "Ответ"},
+                    {
+                        "key": "steps",
+                        "label": "Последовательность шагов",
+                        "type": "sequence",
+                        "section": "Действия",
+                        "reorder": true,
+                        "fields": [
+                            {"key": "kind", "label": "Тип", "type": "select", "options": ["key", "launch", "sleep"]},
+                            {"key": "arg", "label": "Параметр", "type": "text"}
+                        ]
+                    }
+                ]
+            }])).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(m.validate(), Ok(()));
+
+        // Missing fields on table is rejected.
+        let mut bad = m.clone();
+        bad.settings[0].fields.clear();
+        assert!(bad.validate().unwrap_err().contains("fields"));
+
+        // Password inside collection is rejected.
+        let mut bad_pw = m.clone();
+        bad_pw.settings[0].fields.push(Setting {
+            key: "secret".into(),
+            label: "Secret".into(),
+            kind: "password".into(),
+            ..Default::default()
+        });
+        assert!(bad_pw.validate().unwrap_err().contains("password"));
+
+        // Unknown column key is rejected.
+        let mut bad_col = m.clone();
+        bad_col.settings[0].columns.push(SettingColumn { key: "missing".into(), label: "X".into() });
+        assert!(bad_col.validate().unwrap_err().contains("колонка"));
+
+        // Exceeding nesting depth (4 levels of collections) is rejected.
+        m.settings[0].fields[2].fields.push(serde_json::from_value(json!({
+            "key": "deep1",
+            "type": "repeater",
+            "fields": [{
+                "key": "deep2",
+                "type": "repeater",
+                "fields": [{"key": "x", "type": "text"}]
+            }]
+        })).unwrap());
+        assert!(m.validate().unwrap_err().contains("глубина"));
+    }
+
+    #[tokio::test]
+    async fn table_and_sequence_settings_persist_edit_reorder_delete_with_20_rows() {
+        let dir = std::env::temp_dir().join(format!("jarvis-sdk-table-{}", crate::settings::rand_hex(6)));
+        let pdir = dir.join("plugins").join("android-tv");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("plugin.json"),
+            json!({
+                "id": "android-tv",
+                "name": "Android TV",
+                "version": "1.0.0",
+                "kind": "lua",
+                "main": "main.lua",
+                "category": "home",
+                "settings": [{
+                    "key": "commands",
+                    "label": "Команды",
+                    "type": "table",
+                    "reorder": true,
+                    "columns": [
+                        {"key": "phrase", "label": "Команда"},
+                        {"key": "reply", "label": "Ответ"}
+                    ],
+                    "fields": [
+                        {"key": "phrase", "label": "Фраза", "type": "text", "section": "Распознавание"},
+                        {"key": "reply", "label": "Ответ", "type": "text", "section": "Ответ"},
+                        {
+                            "key": "steps",
+                            "label": "Шаги",
+                            "type": "sequence",
+                            "section": "Действия",
+                            "reorder": true,
+                            "fields": [
+                                {"key": "kind", "label": "Тип", "type": "select", "options": ["key", "launch", "sleep"]},
+                                {"key": "arg", "label": "Аргумент", "type": "text"}
+                            ]
+                        }
+                    ]
+                }]
+            }).to_string(),
+        ).unwrap();
+        std::fs::write(pdir.join("main.lua"), "return {}").unwrap();
+
+        let host = Host::new(dir.clone(), Hooks::default());
+        host.load().await;
+
+        let mut rows: Vec<Value> = (1..=20)
+            .map(|i| json!({
+                "id": format!("cmd-{i}"),
+                "phrase": format!("Команда {i}"),
+                "reply": format!("Готово {i}"),
+                "steps": [
+                    {"kind": "key", "arg": "HOME"},
+                    {"kind": "launch", "arg": "youtube"}
+                ]
+            }))
+            .collect();
+
+        let mut input = Map::new();
+        input.insert("commands".into(), Value::Array(rows.clone()));
+        host.set_settings("android-tv", &input).unwrap();
+
+        // Edit one section of row 5, reorder its sequence steps, delete 2 rows.
+        rows[4]["reply"] = json!("Включаю YouTube");
+        rows[4]["steps"] = json!([
+            {"kind": "launch", "arg": "youtube"},
+            {"kind": "key", "arg": "HOME"}
+        ]);
+        rows.remove(18);
+        rows.remove(0);
+
+        let mut updated = Map::new();
+        updated.insert("commands".into(), Value::Array(rows));
+        host.set_settings("android-tv", &updated).unwrap();
+
+        // Invalid select option inside sequence is rejected without corrupting saved state.
+        let mut invalid = Map::new();
+        invalid.insert("commands".into(), json!([{"phrase": "x", "steps": [{"kind": "bad"}]}]));
+        assert!(host.set_settings("android-tv", &invalid).is_err());
+
+        host.stop_all().await;
+
+        let reloaded = Host::new(dir.clone(), Hooks::default());
+        reloaded.load().await;
+        let saved = reloaded.settings("android-tv");
+        let saved_rows = saved["commands"].as_array().unwrap();
+        assert_eq!(saved_rows.len(), 18);
+        // Original row 5 moved to index 3 after removing row 0; untouched fields & metadata stay intact.
+        assert_eq!(saved_rows[3]["id"], "cmd-5");
+        assert_eq!(saved_rows[3]["phrase"], "Команда 5");
+        assert_eq!(saved_rows[3]["reply"], "Включаю YouTube");
+        assert_eq!(saved_rows[3]["steps"][0]["kind"], "launch");
+        assert_eq!(saved_rows[3]["steps"][1]["kind"], "key");
+
+        reloaded.stop_all().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

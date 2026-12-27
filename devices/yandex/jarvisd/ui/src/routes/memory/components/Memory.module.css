@@ -1,0 +1,29 @@
+/* Факт — строка группы: текст переносится, кнопки справа. */
+.fact:global(.f) {display:flex;align-items:center;gap:12px}
+.fact > span:first-child {flex:1;min-width:0;font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.fact > input {flex:1;min-width:0}
+.fact :global(.ctl) {flex:none}
+.fact :global(.ib) {opacity:.55;transition:opacity .15s}
+.fact:is(:hover,:focus-within) :global(.ib) {opacity:1}
+@media (hover:none) {.fact :global(.ib) {opacity:1}}
+
+.text {
+  max-height: 360px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  color: var(--ink2);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.editText {display:grid;gap:12px;padding-block:12px}
+.editText textarea {min-height:200px;font-size:13.5px;line-height:1.55}
+
+.month + .month {border-top:1px solid var(--soft-line)}
+.monthHeading {display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0 0;font-size:14px}
+.monthHeading small {color:var(--fg2);font-size:13px}
+.push {margin-left:auto}

@@ -1,0 +1,918 @@
+//! ChatGPT по подписке: голос (GPT-Live) и «мозг» (Codex) живут в плагине chatgpt, ядро — мост:
+//! звук микрофона уходит плагину (voice.feed), голос и расшифровки приходят событиями voice.event.
+
+use crate::{
+    journal::Journal,
+    plugins::{BoxFut, Host, Runtime},
+    session::{Dialog, Session, queue_mic, take_mic},
+    settings::{BACKEND_MODELS, Profile},
+    tools::Tools,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Condvar, LazyLock, Mutex, Weak,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use jarvis_chatgpt::CHATGPT_VOICES as VOICES;
+const LIVE_MODEL: &str = "GPT-Live по подписке";
+
+/// Пауза перед следующим голосовым звонком после HTTP 429.
+pub static LIMITED_UNTIL: AtomicI64 = AtomicI64::new(0);
+/// Сколько звука микрофона (16 кГц) уходит плагину за такт 20 мс.
+const FEED_MAX: usize = 3200;
+fn unix() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn voice_limit() -> Option<String> {
+    // Eligibility and cooldown now belong to individual saved accounts.
+    None
+}
+
+fn clip_error(text:&str)->String{text.chars().take(240).collect()}
+async fn await_open(future:impl std::future::Future<Output=Result<Value,String>>,closed:&tokio::sync::Notify)->Result<(),String>{
+    tokio::pin!(future);
+    tokio::select!{
+        biased;
+        result=&mut future=>result.map(|_|()),
+        _=closed.notified()=>tokio::time::timeout(Duration::from_millis(100),&mut future).await.unwrap_or_else(|_|Err("разговор отменён".into())).map(|_|()),
+    }
+}
+
+pub fn voice(v: &str) -> Option<String> {
+    let v = v.trim().to_ascii_lowercase();
+    if v.is_empty() { return Some("cove".into()); }
+    VOICES.contains(&v.as_str()).then_some(v)
+}
+
+pub fn new_id() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b);
+    let h = hex::encode(b);
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+/// Вход в ChatGPT есть: refresh и account.
+pub fn signed_in(v: &Value) -> bool {
+    ["refresh", "account"].iter().all(|k| v.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
+}
+
+pub struct BrainReply {
+    pub text: String,
+    pub close_dialog: bool,
+}
+
+pub type Brain = Arc<dyn Fn(String) -> BoxFut<Result<BrainReply, String>> + Send + Sync>;
+
+static SESSIONS: LazyLock<Mutex<HashMap<String, Weak<ChatGptSession>>>> = LazyLock::new(Mutex::default);
+
+pub struct ChatGptSession {
+    id: String,
+    dialog: Dialog,
+    journal: Arc<Journal>,
+    memory: Option<Arc<crate::memory::Memory>>,
+    rt: tokio::runtime::Handle,
+    brain: Option<Brain>,
+    pending: Mutex<Vec<i16>>,
+    overflow_samples: AtomicUsize,
+    output_overflow: AtomicUsize,
+    out_tx: Mutex<Option<SyncSender<Vec<i16>>>>,
+    out_rx: Mutex<Option<Receiver<Vec<i16>>>>,
+    provider: Mutex<Option<Runtime>>,
+    started: Mutex<Option<Receiver<Result<(), String>>>>,
+    cancelled: AtomicBool,
+    interrupted: AtomicBool,
+    wake: tokio::sync::Notify,
+    done: (Mutex<bool>, Condvar),
+    created:Instant,
+    first_audio:AtomicBool,
+    /// Тайминги текущей реплики: конец фразы хозяина, первый текст ответа, был ли уже голос.
+    turn:Mutex<TurnTiming>,
+    last_input: Mutex<Option<Instant>>,
+    proxy: Option<Arc<crate::vpn::Proxy>>,
+    last_failure: Mutex<Option<crate::voice_error::VoiceFailure>>,
+}
+
+pub fn valid_dot_id(id: &str) -> bool {
+    let segment = |s: &str| (1..=128).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    id.split_once('~').map_or_else(|| segment(id), |(account, dot)| segment(account) && segment(dot))
+}
+
+pub struct Open {
+    pub dot_id: String,
+    /// Кто говорит. Только для GPT-Live: Dot своих инструкций не принимает.
+    pub speaker: Option<crate::bio::Speaker>,
+    pub host: Arc<Host>,
+    pub voice: String,
+    pub thread: Value,
+    pub instructions: String,
+    pub brain: Option<Brain>,
+    pub journal: Arc<Journal>,
+    pub memory: Option<Arc<crate::memory::Memory>>,
+    pub proxy: Option<Arc<crate::vpn::Proxy>>,
+}
+
+// Single deadline for voice.open (gathering, signaling, ICE/DTLS and any retry).
+// The caller must receive the provider's classified failure before its own cutoff.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(42);
+pub const READY_TIMEOUT: Duration = Duration::from_secs(OPEN_TIMEOUT.as_secs() + 3);
+
+impl ChatGptSession {
+    pub fn open(rt: &tokio::runtime::Handle, o: Open) -> Arc<ChatGptSession> {
+        let (tx, rx) = sync_channel(400);
+        let (stx, srx) = sync_channel(1);
+        let s = Arc::new(ChatGptSession {
+            id: new_id(),
+            dialog: if o.dot_id.is_empty() {
+                Dialog::new(o.journal.clone(), "GPT-Live (subscription)", LIVE_MODEL)
+            } else {
+                Dialog::new(o.journal.clone(), "ChatGPT Dot", "ChatGPT Dot")
+            },
+            journal: o.journal,
+            memory: o.memory,
+            rt: rt.clone(),
+            brain: o.brain,
+            pending: Mutex::default(),
+            overflow_samples: AtomicUsize::default(),
+            output_overflow: AtomicUsize::default(),
+            out_tx: Mutex::new(Some(tx)),
+            out_rx: Mutex::new(Some(rx)),
+            provider: Mutex::default(),
+            started: Mutex::new(Some(srx)),
+            cancelled: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
+            wake: tokio::sync::Notify::new(),
+            done: (Mutex::new(false), Condvar::new()),
+            created:Instant::now(),first_audio:AtomicBool::new(false),turn:Mutex::default(),last_input:Mutex::default(),
+            proxy: o.proxy,
+            last_failure: Mutex::new(None),
+        });
+        let me = s.clone();
+        rt.spawn(async move { me.run(o.host, o.voice, o.thread, o.dot_id, o.instructions, o.speaker, stx).await });
+        s
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
+    async fn run(self: Arc<Self>, host: Arc<Host>, voice: String, thread: Value, dot_id: String, mut instructions: String, speaker: Option<crate::bio::Speaker>, started: SyncSender<Result<(), String>>) {
+        let n = match host.provider("chatgpt") {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = started.send(Err(e));
+                return self.finish();
+            }
+        };
+        drop(host);
+        *self.provider.lock().unwrap() = Some(n.clone());
+        SESSIONS.lock().unwrap().insert(self.id.clone(), Arc::downgrade(&self));
+        let t0 = Instant::now();
+        let open = async {
+            if dot_id.is_empty() {
+                instructions.push_str(&crate::bio::speaker_note(speaker).await);
+            }
+            let left = OPEN_TIMEOUT.saturating_sub(t0.elapsed()).max(Duration::from_secs(1));
+            let response = if dot_id.is_empty() {
+                n.request("voice.open", json!({"id": self.id, "profile": {"voice": voice, "thread": thread}, "instructions": instructions}), left).await?
+            } else {
+                // Older plugins must reject the new method instead of calling GPT-Live.
+                if !valid_dot_id(&dot_id) { return Err("Неверный ID Dot".into()); }
+                n.request("voice.dot.open", json!({"id": self.id, "profile": {"dot_id": dot_id}}), left).await?
+            };
+            if let Some(model) = response["requested_model"].as_str() {
+                log::info!("ChatGPT: запрошена модель {model} (фактическую подтверждает событие сессии)");
+            }
+            Ok(response)
+        };
+        // `closed` may arrive immediately before the actual connection error.
+        let res = await_open(open,&self.wake).await;
+        if let Err(ref err) = res && !self.cancelled.load(Ordering::SeqCst) {
+            let vpn_blocked = self.proxy.as_ref().is_some_and(|p| matches!(p.route("chatgpt"), crate::vpn::Route::Blocked(_)));
+            *self.last_failure.lock().unwrap() = Some(crate::voice_error::classify(
+                "chatgpt",
+                crate::voice_error::Stage::Connect,
+                err,
+                None,
+                vpn_blocked,
+            ));
+        }
+        let ok = res.is_ok();
+        if ok {
+            let queued_samples = self.pending.lock().unwrap().len();
+            log::info!(
+                "ChatGPT: разговор готов за {:.2} с, в очереди микрофона {:.2} с",
+                self.created.elapsed().as_secs_f64(),
+                queued_samples as f64 / 16000.0
+            );
+            let warm = n.clone();
+            tokio::spawn(async move {
+                let _ = warm.request("voice.warm", Value::Null, Duration::from_secs(5)).await;
+            });
+        }
+        let _ = started.send(res);
+        if ok {
+            for _ in 0..24 {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    break;
+                }
+                let pcm = take_mic(&mut self.pending.lock().unwrap(), FEED_MAX);
+                if pcm.is_empty() {
+                    break;
+                }
+                self.dialog.sent_audio(&pcm);
+                let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+                if n.notify("voice.feed", json!({"id": self.id, "pcm": B64.encode(bytes)})).await.is_err() {
+                    self.cancel();
+                    break;
+                }
+            }
+        }
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while ok && !self.cancelled.load(Ordering::SeqCst) {
+            tokio::select! {
+                _ = self.wake.notified() => continue,
+                _ = tick.tick() => {}
+            }
+            // До 200 мс за такт, чтобы накопленный звук быстро дошёл до плагина.
+            // Длинные тихие паузы сокращаем до отправки. Темп RTP задаёт плагин.
+            let pcm = take_mic(&mut self.pending.lock().unwrap(), FEED_MAX);
+            if pcm.is_empty() {
+                continue;
+            }
+            self.dialog.sent_audio(&pcm);
+            let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+            if n.notify("voice.feed", json!({"id": self.id, "pcm": B64.encode(bytes)})).await.is_err() {
+                break;
+            }
+        }
+        self.out_tx.lock().unwrap().take(); // канал голоса закрывается — движок поймёт, что разговор оборвался
+        SESSIONS.lock().unwrap().remove(&self.id);
+        let _ = n.request("voice.close", json!({"id": self.id}), Duration::from_secs(1)).await;
+        let dropped = self.overflow_samples.load(Ordering::Relaxed);
+        if dropped > 0 { log::warn!("ChatGPT: переполнение очереди ядра, пропущено {dropped} отсчётов микрофона"); }
+        let lost = self.output_overflow.load(Ordering::Relaxed);
+        if lost > 0 { log::warn!("ChatGPT: очередь ответа переполнилась, пропущено кадров звука за сеанс — {lost}"); }
+        self.finish();
+        if ok {
+            tokio::spawn(async move {
+                let _ = n.request("voice.warm", Value::Null, Duration::from_secs(5)).await;
+            });
+        }
+    }
+
+    fn finish(&self) {
+        self.out_tx.lock().unwrap().take();
+        *self.done.0.lock().unwrap() = true;
+        self.done.1.notify_all();
+    }
+
+    /// Разговор до этого — для задачи бэкенду (без общей памяти: последние полчаса журнала).
+    fn with_history(&self, task: &str) -> String {
+        if let Some(m) = self.memory.as_ref() {
+            if !m.enabled() { return task.into(); }
+            let mem = m.transcript(4000);
+            if mem.is_empty() {
+                return task.into();
+            }
+            return format!(
+                "Разговор до этого (для контекста; что было раньше — ищи инструментом recall_conversation):\n{mem}\n\n{TASK_MARK}{task}"
+            );
+        }
+        let now = crate::journal::now_s();
+        let mut lines = vec![];
+        for t in self.journal.items(16).iter().rev() {
+            if now - t.ts > 1800.0 {
+                continue;
+            }
+            if !t.text.is_empty() {
+                lines.push(format!("Человек: {}", t.text));
+            }
+            if !t.answer.is_empty() {
+                lines.push(format!("Джарвис: {}", t.answer));
+            }
+        }
+        if lines.is_empty() {
+            return task.into();
+        }
+        let from = lines.len().saturating_sub(20);
+        format!("Разговор до этого (для контекста):\n{}\n\n{TASK_MARK}{task}", lines[from..].join("\n"))
+    }
+}
+
+impl Session for ChatGptSession {
+    fn interrupted(&self) -> bool {
+        self.interrupted.swap(false, Ordering::AcqRel)
+    }
+    fn feed(&self, pcm: &[i16]) {
+        if !self.first_audio.load(Ordering::Relaxed)
+            && pcm.chunks(320).any(|frame| frame.iter().filter(|v| v.unsigned_abs() > 220).count() >= 24)
+        {
+            *self.last_input.lock().unwrap() = Some(Instant::now());
+        }
+        let mut pending = self.pending.lock().unwrap();
+        let previous = pending.len();
+        queue_mic(&mut pending, pcm);
+        let dropped = pcm.len() - (pending.len() - previous);
+        if dropped > 0 { self.overflow_samples.fetch_add(dropped, Ordering::Relaxed); }
+    }
+    fn take_audio(&self) -> Option<Receiver<Vec<i16>>> {
+        self.out_rx.lock().unwrap().take()
+    }
+    fn rate(&self) -> usize {
+        jarvis_dsp::audio::OUT_RATE
+    }
+    fn out_boost(&self) -> f64 {
+        4.5
+    }
+    fn ready(&self, timeout: Duration) -> Result<(), String> {
+        let Some(rx) = self.started.lock().unwrap().take() else { return Ok(()) };
+        match rx.recv_timeout(timeout) {
+            Ok(r) => r,
+            Err(_) => Err("ChatGPT timeout".into()),
+        }
+    }
+    fn say(&self, text: &str) -> Result<(), String> {
+        let n = self.provider.lock().unwrap().clone().ok_or("ChatGPT not ready")?;
+        let p = json!({"id": self.id, "text": text});
+        self.rt.block_on(async move { n.request("voice.say", p, Duration::from_secs(20)).await }).map(|_| ())
+    }
+    fn close(&self) {
+        self.cancel();
+        let g = self.done.0.lock().unwrap();
+        let _ = self.done.1.wait_timeout_while(g, Duration::from_secs(3), |d| !*d);
+    }
+    fn dialog(&self) -> &Dialog {
+        &self.dialog
+    }
+    fn last_failure(&self) -> Option<crate::voice_error::VoiceFailure> {
+        self.last_failure.lock().unwrap().clone()
+    }
+}
+
+#[derive(Default)]
+struct TurnTiming {
+    user_at: Option<Instant>,
+    bot_at: Option<Instant>,
+    voice_logged: bool,
+    receiving_user: bool,
+}
+
+/// Событие голосовой сессии от плагина chatgpt.
+pub fn module_voice_event(p: Value) {
+    let id = p.get("id").or(p.get("ID")).and_then(Value::as_str).unwrap_or("");
+    let kind = p.get("kind").or(p.get("Kind")).and_then(Value::as_str).unwrap_or("");
+    let value = p.get("value").or(p.get("Value")).cloned().unwrap_or(Value::Null);
+    let Some(s) = SESSIONS.lock().unwrap().get(id).and_then(Weak::upgrade) else { return };
+    if s.cancelled.load(Ordering::SeqCst) || s.provider.lock().unwrap().is_none() {
+        return;
+    }
+    let text = value.as_str().unwrap_or("");
+    match kind {
+        "speech_started" => {
+            // Some RTC sessions only send transcript deltas. A new VAD onset
+            // must also delimit replies when the previous final never arrived.
+            *s.turn.lock().unwrap() = TurnTiming::default();
+            s.dialog.confirmed_speech(Instant::now());
+            if s.first_audio.load(Ordering::Acquire) {
+                s.interrupted.store(true, Ordering::Release);
+            }
+        }
+        "user" => {
+            let finished = p.get("final").or(p.get("Final")).and_then(Value::as_bool) == Some(true);
+            {
+                let mut turn = s.turn.lock().unwrap();
+                if !turn.receiving_user { *turn = TurnTiming::default(); }
+                turn.receiving_user = !finished;
+                if turn.bot_at.is_none() && !turn.voice_logged { turn.user_at = Some(Instant::now()); }
+            }
+            if finished { s.dialog.on_streamed_user_final(text); } else { s.dialog.on_user(text); }
+        }
+        "bot" => {
+            {
+                let mut turn = s.turn.lock().unwrap();
+                if turn.bot_at.is_none() && !turn.voice_logged && !text.trim().is_empty() {
+                    turn.bot_at = Some(Instant::now());
+                }
+            }
+            s.dialog.on_bot(text)
+        }
+        "heard" => {
+            {
+                // Текст ответа и голос идут разными путями (канал событий и RTP): меряем, насколько
+                // голос отстаёт от текста, чтобы отличать медленный сервер от задержки на колонке.
+                let mut turn = s.turn.lock().unwrap();
+                if !turn.voice_logged && (turn.user_at.is_some() || turn.bot_at.is_some()) {
+                    turn.voice_logged = true;
+                    let now = Instant::now();
+                    let secs = |t: Option<Instant>| t.map_or("—".to_string(), |t| format!("{:.2} с", now.duration_since(t).as_secs_f64()));
+                    log::info!(
+                        "ChatGPT: реплика — голос через {} после расшифровки хозяина, через {} после первого текста ответа",
+                        secs(turn.user_at),
+                        secs(turn.bot_at)
+                    );
+                }
+            }
+            s.dialog.heard_voice();
+            if !s.first_audio.swap(true,Ordering::Relaxed) {
+                log::info!("ChatGPT: первый голос через {:.2} с от открытия сессии",s.created.elapsed().as_secs_f64());
+                if let Some(input) = *s.last_input.lock().unwrap() {
+                    log::info!("ChatGPT: от последнего речевого кадра до первого голоса {:.2} с",input.elapsed().as_secs_f64());
+                }
+            }
+        },
+        "model" => {
+            s.dialog.set_model(text);
+            log::info!("ChatGPT: сервер сообщил модель {}", clip_error(text));
+        },
+        "working" => {
+            let delta = value.as_i64().unwrap_or(0) as i32;
+            if delta > 0 {
+                s.dialog.note_tool_call();
+            }
+            s.dialog.working(delta);
+        }
+        "limit" => {
+            let secs = value.as_i64().unwrap_or(60).clamp(1, 86400);
+            LIMITED_UNTIL.store(unix() + secs, Ordering::Relaxed);
+            let msg = format!("ChatGPT ограничил голосовые звонки аккаунта (429) [retry={secs}s]");
+            *s.last_failure.lock().unwrap() = Some(crate::voice_error::classify(
+                "chatgpt",
+                crate::voice_error::Stage::Stream,
+                &msg,
+                None,
+                false,
+            ));
+        }
+        "error" => {
+            log::info!("ChatGPT: ошибка сессии: {}", clip_error(text));
+            let vpn_blocked = s.proxy.as_ref().is_some_and(|p| matches!(p.route("chatgpt"), crate::vpn::Route::Blocked(_)));
+            *s.last_failure.lock().unwrap() = Some(crate::voice_error::classify(
+                "chatgpt",
+                crate::voice_error::Stage::Stream,
+                text,
+                None,
+                vpn_blocked,
+            ));
+            s.dialog.finish_turn(text);
+        },
+        "closed" => s.cancel(),
+        "audio" => {
+            let Ok(data) = B64.decode(text) else { return };
+            if data.len() % 2 != 0 {
+                return;
+            }
+            let pcm = data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+            if let Some(tx) = s.out_tx.lock().unwrap().as_ref()
+                && let Err(std::sync::mpsc::TrySendError::Full(_)) = tx.try_send(pcm)
+                && s.output_overflow.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                log::warn!("ChatGPT: переполнена очередь от голосового модуля к плееру");
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Плагин chatgpt просит бэкенд выполнить задачу голосовой модели (voice.brain).
+pub async fn brain_request(params: Value) -> Result<Value, String> {
+    let id = params.get("id").or(params.get("ID")).and_then(Value::as_str).unwrap_or("");
+    let task = params.get("task").or(params.get("Task")).and_then(Value::as_str).unwrap_or("");
+    let s = SESSIONS.lock().unwrap().get(id).and_then(Weak::upgrade).ok_or("session closed")?;
+    let brain = s.brain.clone().ok_or("brain unavailable")?;
+    let raw_task = task.to_string();
+    let user_text = s.dialog.utterance().1;
+    if crate::multiroom::house::matches(&user_text) || (user_text.trim().is_empty() && crate::multiroom::house::matches(task)) {
+        return Ok(Value::String("Команда для домашней колонки уже обрабатывается локально. Не вызывай сервисы и не подтверждай отправку.".into()));
+    }
+    let full_task = s.with_history(task);
+    let session = s.clone();
+    drop(s);
+    let t0 = Instant::now();
+    log::info!("ChatGPT: делегирование в бэкенд ({} симв.)", raw_task.chars().count());
+    let r = match tokio::time::timeout(Duration::from_secs(55), brain(full_task)).await {
+        Ok(Ok(reply)) => {
+            if session.dialog.stop_requested() {
+                return Ok(Value::String(String::new()));
+            }
+            let mut reply_text = reply.text;
+            if reply.close_dialog
+                && !crate::music::wants_keep_talking(&user_text)
+                && !crate::music::wants_keep_talking(&raw_task)
+            {
+                session.dialog.on_bot_note(&reply_text);
+                session.dialog.request_close_after_reply();
+                reply_text = format!(
+                    "{reply_text} Музыка уже играет, разговор сразу закроется. Если голосом уже сказал, что включаешь, не повторяйся — подтверди 1–2 словами («Включил», «Готово», «Всё, сделал»), без повтора плейлиста, источника и названия трека и без вопросов."
+                );
+            }
+            Ok(Value::String(reply_text))
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("бэкенд не ответил за 55 с".into()),
+    };
+    match &r {
+        Ok(_) => log::info!("бэкенд ответил за {:.2} с", t0.elapsed().as_secs_f64()),
+        Err(e) => log::info!("бэкенд: {e} ({:.2} с)", t0.elapsed().as_secs_f64()),
+    }
+    r
+}
+
+/// Прогреть сетевое соединение без звонка и без передачи звука.
+pub async fn warm_loop(host: Arc<Host>, store: crate::settings::Store) {
+    tokio::time::sleep(Duration::from_secs(5)).await; // плагины ещё запускаются
+    loop {
+        if !store.is_night()
+            && store.with(|s| s.profiles.iter().any(|p| p.engine == "chatgpt") && signed_in(&s.chatgpt))
+            && let Ok(n) = host.provider("chatgpt")
+        {
+            let _ = n.request("voice.warm", Value::Null, Duration::from_secs(5)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(25)).await;
+    }
+}
+
+/// Уровни рассуждения, которые принимает модель (Sol 6.1 и Astra не знают "none").
+pub fn effort(model: &str, effort: &str) -> String {
+    let e = effort.trim().to_lowercase();
+    let allowed: &[&str] = match model.trim().to_lowercase().as_str() {
+        "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.2-astra" => &["low", "medium", "high", "xhigh", "max"],
+        "gpt-6.1-sol" | "gpt-6-astra" => &["low", "medium", "high"],
+        _ => &["none", "low", "medium", "high"],
+    };
+    if allowed.contains(&e.as_str()) { e } else { "low".into() }
+}
+
+// Модели подписки в каталоге Codex начинают с low. В старых профилях
+// может остаться none из общих с OpenAI API настроек.
+fn subscription_effort(model: &str, requested: &str) -> String {
+    let level = effort(model, requested);
+    if level == "none" { "low".into() } else { level }
+}
+
+/// Текстовый запрос к модели подписки через плагин (Codex) с инструментами колонки.
+/// defs — инструменты (список готовит вызывающий: заодно с контекстом, параллельно).
+pub async fn ask_codex(host: &Host, auth: Value, p: &Profile, instructions: &str, text: &str, tools: Option<&Tools>, defs: Vec<Value>) -> Result<String, String> {
+    ask_codex_with_history(host, auth, p, instructions, &[], text, tools, defs).await
+}
+
+pub async fn ask_codex_with_history(host: &Host, auth: Value, p: &Profile, instructions: &str, history: &[crate::llm::Turn], text: &str, tools: Option<&Tools>, defs: Vec<Value>) -> Result<String, String> {
+    ask_codex_with_history_detail(host, auth, p, instructions, history, text, tools, defs)
+        .await
+        .map(|reply| reply.text)
+}
+
+/// После этих слов в тексте для модели идёт сама просьба, а до них история разговора.
+const TASK_MARK: &str = "Задача от голосового ассистента — выполни её с учётом разговора выше: ";
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().replace('ё', "е").split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+/// В просьбе ровно одна команда для одного устройства. Инструменты модель вызывает по одному,
+/// поэтому после первого нельзя заканчивать, если просили ещё что-то: «включи свет и скажи погоду».
+/// При сомнении false: тогда ответ идёт обычным путём, через второй круг к модели.
+fn single_command(task: &str) -> bool {
+    const MORE: [&str; 24] = [
+        "и", "а", "но", "потом", "затем", "также", "тоже", "еще", "плюс", "после", "заодно", "если", "когда", "кроме", "пока", "весь", "все",
+        "всю", "везде", "всех", "оба", "обе", "или", "либо",
+    ];
+    const VERBS: [&str; 41] = [
+        "включ", "выключ", "отключ", "подключ", "переключ", "постав", "установ", "завед", "засек", "напомн", "разбуд", "скаж", "расскаж", "покаж",
+        "подскаж", "откр", "закр", "сдела", "убав", "прибав", "добав", "увелич", "уменьш", "погас", "потуш", "зажг", "найд", "узна", "провер",
+        "запус", "останов", "отмен", "удал", "убер", "созда", "посчита", "отправ", "напиш", "какая", "какой", "сколько",
+    ];
+    let task = task.trim();
+    let inner = task.trim_end_matches(['.', '!', ' ']);
+    if inner.contains(['.', '!', '?', ';', '\n']) {
+        return false;
+    }
+    let words = words(task);
+    (1..=12).contains(&words.len())
+        && words.iter().any(|w| w.chars().any(|c| ('а'..='я').contains(&c)))
+        && !words.iter().any(|w| MORE.contains(&w.as_str()))
+        && words.iter().filter(|w| VERBS.iter().any(|v| w.starts_with(v))).count() == 1
+}
+
+/// Устройство названо в просьбе в единственном числе: «включи торшер» → «Торшер».
+/// «Включи свет» при лампе «Лампа 1» не подходит: за ней могут идти другие лампы.
+fn names_device(task: &[String], device: &str) -> bool {
+    let stem = |w: &str| w.chars().take(4).collect::<String>();
+    words(device).iter().filter(|w| w.chars().count() >= 4).any(|name| {
+        task.iter().any(|w| w.chars().count() >= 4 && stem(w) == stem(name) && !w.ends_with(['ы', 'и']))
+    })
+}
+
+/// Фраза, которую можно сказать сразу после инструмента, без второго круга к модели.
+/// Подходят только известные успешные ответы: ошибка, вопрос или незнакомый текст вернут None.
+fn direct_reply(text: &str, name: &str, args: &str, result: &str) -> Option<String> {
+    let task = text.rsplit(TASK_MARK).next().unwrap_or(text);
+    let r = result.trim();
+    if !single_command(task) || r.chars().count() > 160 || r.contains('\n') {
+        return None;
+    }
+    let args = serde_json::from_str::<Value>(args).ok()?;
+    let action = args["action"].as_str()?;
+    match (name, action) {
+        ("schedule", "set_timer") => (r.starts_with("Хорошо, ") && r.ends_with("отсчёт пошёл.")).then(|| r.to_owned()),
+        ("schedule", "set_alarm") => r.starts_with("Будильник поставлен на ").then(|| r.to_owned()),
+        ("schedule", "set_reminder") => r.starts_with("Напомню ").then(|| r.to_owned()),
+        ("delayed_action", "set") => r.starts_with("Запланировал: ").then(|| r.to_owned()),
+        ("home_assistant", "turn_on" | "turn_off") => {
+            let (state, done) = if action == "turn_on" { ("включено", "включён") } else { ("выключено", "выключен") };
+            // «Свет в комнате «Кухня»: Люстра, Бра (turn_on).» — вслух без перечня и служебного имени.
+            if let Some(rest) = r.strip_prefix("Свет в комнате «") {
+                let room = rest.split_once('»')?.0;
+                return rest.ends_with(&format!("({action}).")).then(|| format!("Свет в комнате «{room}» {done}."));
+            }
+            let (device, now) = r.split_once(": ")?;
+            let now = now.split([',', ';', '(', '.']).next().unwrap_or("").trim();
+            (now == state && names_device(&words(task), device)).then(|| format!("{device}: {state}."))
+        }
+        _ => None,
+    }
+}
+
+fn recover_after_tools(
+    executed: &[String],
+    music_turn: &crate::music::MusicTurnTracker,
+) -> Option<BrainReply> {
+    let parts: Vec<&str> = executed
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let text = parts.join(" ");
+    let close_dialog = music_turn.should_close(&text);
+    Some(BrainReply { text, close_dialog })
+}
+
+pub async fn ask_codex_with_history_detail(host: &Host, auth: Value, p: &Profile, instructions: &str, history: &[crate::llm::Turn], text: &str, tools: Option<&Tools>, mut defs: Vec<Value>) -> Result<BrainReply, String> {
+    let model = if p.effective_llm_model().is_empty() { BACKEND_MODELS[0].to_string() } else { p.effective_llm_model().to_string() };
+    let effort = subscription_effort(&model, &p.effort);
+    if p.web_search {
+        defs.push(json!({"type": "web_search"}));
+    }
+    let mut input: Vec<Value> = history.iter().map(|turn| {
+        let part_type = if turn.role == "assistant" { "output_text" } else { "input_text" };
+        json!({"type": "message", "role": turn.role, "content": [{"type": part_type, "text": turn.content}]})
+    }).collect();
+    input.push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}));
+    let session = new_id();
+    let started = Instant::now();
+    let mut executed: Vec<String> = Vec::new();
+    let mut music_turn = crate::music::MusicTurnTracker::default();
+    for _ in 0..5 {
+        let step_timeout = if executed.is_empty() {
+            Duration::from_secs(60)
+        } else {
+            let rem = Duration::from_secs(40).saturating_sub(started.elapsed());
+            if rem < Duration::from_secs(3) {
+                if let Some(reply) = recover_after_tools(&executed, &music_turn) {
+                    log::warn!(
+                        "подписка: не осталось времени на повторный ответ после инструмента ({:.2} с) — возвращаю итог инструмента",
+                        started.elapsed().as_secs_f64()
+                    );
+                    return Ok(reply);
+                }
+            }
+            rem.min(Duration::from_secs(18))
+        };
+        let n = match host.provider("chatgpt") {
+            Ok(n) => n,
+            Err(e) => {
+                if let Some(reply) = recover_after_tools(&executed, &music_turn) {
+                    log::warn!("подписка: ошибка провайдера после выполнения инструмента ({e}) — возвращаю итог инструмента");
+                    return Ok(reply);
+                }
+                return Err(e);
+            }
+        };
+        let body = json!({"model": model, "instructions": instructions, "input": input, "tools": defs, "tool_choice": "auto",
+            "parallel_tool_calls": false, "reasoning": {"effort": effort}, "store": false, "stream": true, "include": []});
+        let r = match n.request("codex.request", json!({"auth": auth, "session": session, "body": body}), step_timeout).await {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(reply) = recover_after_tools(&executed, &music_turn) {
+                    log::warn!("подписка: ошибка ответа после выполнения инструмента ({e}) — возвращаю итог инструмента");
+                    return Ok(reply);
+                }
+                return Err(e);
+            }
+        };
+        let answer = r.get("answer").or(r.get("Answer")).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let calls = r.get("calls").or(r.get("Calls")).and_then(Value::as_array).cloned().unwrap_or_default();
+        if calls.is_empty() {
+            if answer.is_empty() {
+                if let Some(reply) = recover_after_tools(&executed, &music_turn) {
+                    return Ok(reply);
+                }
+                return Err("модель ничего не ответила".into());
+            }
+            let close_dialog = music_turn.should_close(&answer);
+            return Ok(BrainReply { text: answer, close_dialog });
+        }
+        let Some(tools) = tools else { return Err("модель попросила инструмент, которого нет".into()) };
+        if calls.len()>32{return Err("Слишком много вызовов инструментов".into());}
+        let full_output=r["output"].as_array();
+        if let Some(output)=full_output{
+            if output.iter().any(|item| item["type"] == "web_search_call") {
+                music_turn.note_other();
+            }
+            input.extend(output.clone());
+        }
+        let mut direct: Vec<String> = Vec::new();
+        let mut direct_ok = true;
+        for c in calls {
+            let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+            if !defs.iter().any(|d|d["name"]==name){return Err("Модель вызвала необъявленный инструмент".into());}
+            let args = c.get("arguments").and_then(Value::as_str).unwrap_or("");
+            let limit = if name == "play_music" { 35 } else { 15 };
+            // В классическом режиме локальный разбор уже отработал до модели.
+            let taken = if p.is_classic() { None } else { tools.taken_by_speaker(name, args).await };
+            let by_speaker = taken.is_some();
+            let result = match taken {
+                Some(reply) => reply,
+                None => match tokio::time::timeout(Duration::from_secs(limit), tools.call(name, args)).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        if name == "play_music" {
+                            tools.cancel_loading_music().await;
+                        }
+                        format!("Не успел: инструмент не ответил за {limit} с.")
+                    }
+                },
+            };
+            if !by_speaker {
+                executed.push(result.clone());
+            }
+            match direct_reply(text, name, args, &result) {
+                Some(reply) if direct_ok => direct.push(reply),
+                _ => direct_ok = false,
+            }
+            music_turn.observe_tool(name, args, &result);
+            if name == "end_conversation" && tools.is_stop_requested() {
+                return Ok(BrainReply { text: String::new(), close_dialog: false });
+            }
+            log::info!("подписка: {name}({args}) → {result}");
+            if full_output.is_none(){input.push(json!({"type": "function_call", "name": c["name"], "arguments": c["arguments"], "call_id": c["call_id"]}));}
+            input.push(json!({"type": "function_call_output", "call_id": c["call_id"], "output": result}));
+        }
+        // Команда выполнена, инструмент уже вернул готовую короткую фразу: второй круг к модели только пересказал бы её (+2–4 с).
+        if direct_ok && !direct.is_empty() {
+            crate::lat::mark("LLM: итог инструмента без второго шага");
+            let text = direct.join(" ");
+            let close_dialog = music_turn.should_close(&text);
+            return Ok(BrainReply { text, close_dialog });
+        }
+    }
+    if let Some(reply) = recover_after_tools(&executed, &music_turn) {
+        return Ok(reply);
+    }
+    Err("модель не закончила за 5 шагов".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn provider_close_does_not_mask_connection_failure(){
+        let closed=tokio::sync::Notify::new();
+        let request=async{closed.notify_one();tokio::time::sleep(std::time::Duration::from_millis(5)).await;Err("ChatGPT HTTP 403".to_string())};
+        assert_eq!(super::await_open(request,&closed).await.unwrap_err(),"ChatGPT HTTP 403");
+        let cancelled=tokio::sync::Notify::new();cancelled.notify_one();
+        assert!(super::await_open(std::future::pending(),&cancelled).await.unwrap_err().contains("отменён"));
+    }
+    #[test]
+    fn efforts_and_ids() {
+        assert_eq!(super::effort("gpt-6.3-astra", "max"), "max");
+        assert_eq!(super::effort("gpt-6.3-astra", "none"), "low");
+        assert_eq!(super::effort("gpt-6.1-sol", "none"), "low");
+        assert_eq!(super::effort("gpt-6-luna", " High "), "high");
+        let id = super::new_id();
+        assert_eq!(id.len(), 36);
+        assert_eq!(super::voice("Ember").as_deref(), Some("ember"));
+        assert_eq!(super::voice(" AUBE ").as_deref(), Some("aube"));
+        assert_eq!(super::voice("").as_deref(), Some("cove"));
+        let old: super::Profile = serde_json::from_str(r#"{"engine":"chatgpt"}"#).unwrap();
+        assert!(old.chatgpt_dot_id.is_empty());
+        for id in ["work_1", "account~work-2"] { assert!(super::valid_dot_id(id)); }
+        for id in ["", "a~", "a/b", "a~b~c", "a?b", "https://example.org"] {
+            assert!(!super::valid_dot_id(id));
+        }
+        assert_eq!(super::voice("porto"), None);
+        assert_eq!(super::voice("selva"), None);
+    }
+
+    #[test]
+    fn subscription_effort_handles_legacy_profiles_without_changing_api() {
+        for model in super::BACKEND_MODELS {
+            assert_eq!(super::subscription_effort(model, "none"), "low");
+            assert_eq!(super::subscription_effort(model, "medium"), "medium");
+        }
+        assert_eq!(super::subscription_effort("gpt-6.3-astra", "xhigh"), "xhigh");
+        assert_eq!(super::effort("gpt-6-luna", "none"), "none");
+    }
+
+    #[test]
+    fn subscription_voice_catalog_matches_validation() {
+        let catalog: serde_json::Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let groups = catalog["chatgpt_voice_groups"].as_array().unwrap();
+        assert_eq!(groups.iter().map(|group| group["voices"].as_array().unwrap().len()).collect::<Vec<_>>(), [9, 14]);
+        let choices: Vec<_> = groups.iter().flat_map(|group| group["voices"].as_array().unwrap())
+            .map(|voice| voice["ID"].as_str().unwrap()).collect();
+        assert_eq!(choices, super::VOICES);
+    }
+
+    #[test]
+    fn pre_connect_queue_preserves_quiet_input() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let sess = rt.block_on(async {
+            let dir = std::env::temp_dir().join(format!("jarvis-cgpt-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let host = super::Host::new(dir.clone(), crate::plugins::Hooks::default());
+            let s = super::ChatGptSession::open(
+                &tokio::runtime::Handle::current(),
+                super::Open {
+                    dot_id: String::new(),
+                    speaker: None,
+                    host,
+                    voice: "cove".into(),
+                    thread: serde_json::Value::Null,
+                    instructions: String::new(),
+                    brain: None,
+                    journal: std::sync::Arc::new(super::Journal::default()),
+                    memory: None,
+                    proxy: None,
+                },
+            );
+            super::Session::feed(&*s, &vec![50i16; 16_000]);
+            assert_eq!(s.pending.lock().unwrap().len(), 16_000);
+            s.dialog.heard_input(std::time::Instant::now());
+            super::Session::feed(&*s, &vec![2_000i16; 8_000]);
+            assert_eq!(s.pending.lock().unwrap().len(), 16_000 + 8_000);
+            super::Session::close(&*s);
+            let _ = std::fs::remove_dir_all(dir);
+        });
+        let _ = sess;
+
+    }
+
+    #[test]
+    fn direct_reply_only_for_one_finished_command() {
+        let on = r#"{"action":"turn_on","entity_id":"light.x"}"#;
+        let off = r#"{"action":"turn_off","entity_id":"light.x"}"#;
+        let ha = |text: &str, args: &str, result: &str| super::direct_reply(text, "home_assistant", args, result);
+        assert_eq!(ha("Включи торшер.", on, "Торшер: включено, 60%, 4000K.").as_deref(), Some("Торшер: включено."));
+        assert_eq!(ha("выключи настольную лампу", off, "Настольная лампа: выключено.").as_deref(), Some("Настольная лампа: выключено."));
+        assert_eq!(ha("включи свет на кухне", on, "Свет в комнате «Кухня»: Люстра, Бра (turn_on).").as_deref(), Some("Свет в комнате «Кухня» включён."));
+        // история разговора перед задачей не мешает
+        let long = format!("Разговор до этого (для контекста):\nЧеловек: привет\n\n{}включи торшер", super::TASK_MARK);
+        assert!(ha(&long, on, "Торшер: включено.").is_some());
+        // просили больше одного действия или несколько устройств: модель должна продолжить
+        for text in [
+            "включи торшер и скажи погоду", "включи торшер, выключи телевизор", "включи торшер. Какая погода?", "включи торшер выключи люстру",
+            "включи весь свет", "включи торшеры", "включи свет", "turn on the lamp",
+        ] {
+            assert_eq!(ha(text, on, "Торшер: включено."), None, "{text}");
+        }
+        // не выполнено, не подтверждено или незнакомый ответ
+        for result in ["", "Торшер: выключено.", "Торшер: недоступно.", "Команда для «Торшер» передана в Home Assistant.", "Какой торшер включить?", "Не нашёл торшер."] {
+            assert_eq!(ha("включи торшер", on, result), None, "{result}");
+        }
+        let sched = |text: &str, action: &str, result: &str| super::direct_reply(text, "schedule", &format!(r#"{{"action":"{action}"}}"#), result);
+        assert!(sched("поставь таймер на 5 минут", "set_timer", "Хорошо, 5 минут, отсчёт пошёл.").is_some());
+        assert!(sched("разбуди меня в семь", "set_alarm", "Будильник поставлен на 07:00.").is_some());
+        assert_eq!(sched("поставь будильник", "set_alarm", "Укажи время будильника ЧЧ:ММ или через сколько разбудить (hours/minutes)."), None);
+        assert_eq!(sched("поставь таймер", "set_timer", "Могу поставить таймер от 1 секунды до 24 часов."), None);
+        assert_eq!(sched("поставь таймер на 5 минут и на 10", "set_timer", "Хорошо, 5 минут, отсчёт пошёл."), None);
+        assert_eq!(sched("отмени таймер", "cancel", "Отменено."), None);
+    }
+
+    #[test]
+    fn recover_after_tools_preserves_smartlife_and_youtube_results() {
+        let mut tracker = crate::music::MusicTurnTracker::default();
+        assert!(super::recover_after_tools(&[], &tracker).is_none());
+
+        let reply = super::recover_after_tools(&["Готово: «Шторы».".into()], &tracker).unwrap();
+        assert_eq!(reply.text, "Готово: «Шторы».");
+        assert!(!reply.close_dialog);
+
+        tracker.observe_tool("play_music", r#"{"query":"track"}"#, "Включил с YouTube: Track.");
+        let music_reply = super::recover_after_tools(&["Включил с YouTube: Track.".into()], &tracker).unwrap();
+        assert_eq!(music_reply.text, "Включил с YouTube: Track.");
+        assert!(music_reply.close_dialog);
+    }
+}

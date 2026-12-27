@@ -1,0 +1,24 @@
+{
+  "name": "protalk-station",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.17.0 || >=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "duild": "vite build",
+    "preview": "vite preview",
+    "start": "node back/server.js",
+    "build:yandex-installer": "vite build --config devices/yandex/vite.config.js --mode installer",
+    "build:yandex-panel": "vite build --config devices/yandex/jarvisd/ui/vite.config.js"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "4.0.1",
+    "@sveltejs/kit": "3.4.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "svelte": "5.58.0",
+    "vite": "8.3.8"
+  }
+}

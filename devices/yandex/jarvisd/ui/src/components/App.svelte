@@ -1,0 +1,184 @@
+<script>
+  import { onMount } from "svelte";
+  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
+  import { page, updated } from "$app/state";
+  import SelectMenu from "#components/SelectMenu.svelte";
+  import Shell from "#components/Shell/Shell.svelte";
+  import { api, dirty, setDirty, toast } from "#helpers/core.js";
+  import { QUESTION, hasDrafts } from "#helpers/drafts.js";
+  import { legacyHashPath } from "#helpers/paths.js";
+  import { setPanel } from "#state/panelContext.js";
+  import { S, access, readJournal, readOrb, readSidebar, reload, routeRequests, showGate, speaker } from "#state/panelState.js";
+  import { musicData, refreshVolume } from "#state/player.js";
+  import { closeWizard, wizardRequest, wizOpen } from "#state/wizard.js";
+
+  let { children } = $props();
+  const lifetime = new AbortController();
+  let sidebar = $derived($speaker ? readSidebar($speaker) : null);
+  let navigation = $derived({
+    nav: page.params.id !== undefined ? "p:" + page.params.id : page.url.pathname.split("/")[1] || "home",
+    path: page.url.pathname + page.url.search,
+    revision: $routeRequests,
+  });
+  let orb = $state.raw({ state: "idle", text: "Состояние колонки" });
+  let Wizard = $state.raw(null);
+  let pageRefresh;
+  let session;
+  let interval;
+  let fastPoll;
+  let checkedBuild = Date.now();
+  let lost = false;
+  let misses = 0;
+  let offline = $state(false);
+
+  setPanel({ poll, onPoll });
+
+  beforeNavigate(({ to, willUnload, cancel }) => {
+    if (!willUnload && (dirty || hasDrafts(to?.url)) && !confirm(QUESTION)) cancel();
+  });
+  afterNavigate(() => setDirty(false));
+
+  onMount(() => {
+    const legacyPath = location.pathname === "/" ? legacyHashPath(location.hash) : "";
+    if (legacyPath) void goto(legacyPath, { replaceState: true });
+    const unsubscribeRoutes = routeRequests.subscribe(() => setDirty(false));
+    const unsubscribeAccess = access.subscribe(({ status }) => {
+      stopPolling();
+      if (status !== "active") {
+        setDirty(false);
+        closeWizard();
+        return;
+      }
+      session = new AbortController();
+      orb = readOrb();
+      if (!S.settings.onboarded) wizOpen(0);
+      interval = setInterval(poll, 2000);
+      void poll();
+    });
+
+    void connect();
+    return () => {
+      lifetime.abort();
+      stopPolling();
+      unsubscribeRoutes();
+      unsubscribeAccess();
+      closeWizard();
+    };
+  });
+
+  $effect(() => {
+    if ($access.status !== "active" || !$wizardRequest || Wizard) return;
+    let cancelled = false;
+    void import("#components/Wizard/Wizard.svelte").then(({ default: component }) => {
+      if (!cancelled) Wizard = component;
+    }).catch((error) => {
+      if (!cancelled) toast(error.message, true);
+    });
+    return () => { cancelled = true; };
+  });
+
+  async function start() {
+    await reload(lifetime.signal);
+    access.set({ status: "active" });
+  }
+
+  // Первая загрузка: пока колонка не отвечает, ждём и пробуем снова, а не оставляем пустую страницу.
+  async function connect() {
+    while (!lifetime.signal.aborted) {
+      try {
+        await start();
+        offline = false;
+        return;
+      } catch (error) {
+        if (!error.offline) return;
+        offline = true;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    }
+  }
+
+  async function login(setup, password) {
+    await api("POST", setup ? "/api/setup" : "/api/login", { password }, { signal: lifetime.signal });
+    await start();
+  }
+
+  async function logout() {
+    await api("POST", "/api/logout", undefined, { signal: lifetime.signal }).catch(() => {});
+    if (!lifetime.signal.aborted) showGate(false);
+  }
+
+  function stopPolling() {
+    session?.abort();
+    session = undefined;
+    clearInterval(interval);
+    clearTimeout(fastPoll);
+  }
+
+  // Колонку обновили, а вкладка открыта со старой панелью (номер версии мог не измениться): перечитываем
+  // страницу. Несохранённые правки не теряем: ждём, пока их сохранят или бросят.
+  function reloadOutdated() {
+    if (!updated.current || dirty || hasDrafts()) return;
+    const key = "yajarvis.reloaded";
+    try {
+      if (Date.now() - Number(sessionStorage.getItem(key)) < 60_000) return;
+      sessionStorage.setItem(key, String(Date.now()));
+    } catch { /* без хранилища просто перезагружаем */ }
+    location.reload();
+  }
+
+  function onPoll(refresh) {
+    pageRefresh = refresh;
+    return () => {
+      if (pageRefresh === refresh) pageRefresh = undefined;
+    };
+  }
+
+  async function poll() {
+    if (!session) return;
+    const { signal } = session;
+    const view = navigation;
+    try {
+      if (!await readJournal(signal) || signal.aborted) return;
+    } catch (error) {
+      if (signal.aborted) return;
+      lost = true;
+      // Один сорвавшийся опрос — ещё не повод пугать: показываем после двух подряд.
+      if (error.offline && ++misses >= 2) offline = true;
+      return;
+    }
+    misses = 0;
+    offline = false;
+    // После перезапуска колонки проверяем сборку сразу, без обрыва — раз в минуту.
+    if (lost || Date.now() - checkedBuild > 60_000) {
+      checkedBuild = Date.now();
+      lost = false;
+      void updated.check();
+    }
+    reloadOutdated();
+    orb = readOrb();
+    refreshVolume();
+    if (view === navigation) void pageRefresh?.();
+    void musicData();
+    clearTimeout(fastPoll);
+    if (S.speaker.talking && navigation.nav === "home") fastPoll = setTimeout(poll, 500);
+  }
+</script>
+
+<svelte:window onbeforeunload={(event) => { if (dirty || hasDrafts()) event.preventDefault(); }} />
+
+<SelectMenu />
+<Shell access={$access} {login} {logout} {sidebar} {orb} {navigation}>
+  {#if $access.status === "active"}
+    {#key $routeRequests}
+      {@render children?.()}
+    {/key}
+  {/if}
+</Shell>
+
+{#if offline}
+  <div class="offline" role="alert">Нет связи с колонкой, пробую снова…</div>
+{/if}
+
+{#if $access.status === "active" && $wizardRequest && Wizard}
+  <Wizard request={$wizardRequest} />
+{/if}

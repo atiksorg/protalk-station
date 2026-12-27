@@ -1,0 +1,698 @@
+<script module>
+  const timezones = [
+    ["Europe/Kaliningrad", "Калининград (UTC+2)"],
+    ["Europe/Moscow", "Москва (UTC+3)"],
+    ["Europe/Minsk", "Минск (UTC+3)"],
+    ["Europe/Kyiv", "Киев"],
+    ["Europe/Samara", "Самара (UTC+4)"],
+    ["Asia/Yekaterinburg", "Екатеринбург (UTC+5)"],
+    ["Asia/Almaty", "Алматы (UTC+5)"],
+    ["Asia/Omsk", "Омск (UTC+6)"],
+    ["Asia/Novosibirsk", "Новосибирск (UTC+7)"],
+    ["Asia/Krasnoyarsk", "Красноярск (UTC+7)"],
+    ["Asia/Irkutsk", "Иркутск (UTC+8)"],
+    ["Asia/Yakutsk", "Якутск (UTC+9)"],
+    ["Asia/Vladivostok", "Владивосток (UTC+10)"],
+    ["Asia/Magadan", "Магадан (UTC+11)"],
+    ["Asia/Kamchatka", "Камчатка (UTC+12)"],
+    ["Europe/Berlin", "Берлин"],
+    ["Europe/London", "Лондон"],
+    ["UTC", "UTC"],
+  ];
+
+  const languages = [["ru", "Русский"], ["en", "English"], ["uk", "Українська"], ["", "Определять самому"]];
+  const services = [
+    ["alice", "Алиса", "Команды умного дома Яндекса выполняет Алиса", () => true],
+    ["yandexmusic", "Яндекс Музыка", "Музыку включает Алиса. Выключено — YouTube", () => true],
+    ["smartlife", "Smart Life", "Напрямую по домашней сети — быстрее всего", (state) => state.smartlife?.signed_in],
+    ["xiaomi", "Xiaomi Home", "Через облако Xiaomi: пылесос, увлажнитель, лампы Mi Home", (state) => state.xiaomi?.signed_in],
+    ["yandex", "Яндекс Умный дом", "Сам Джарвис через API Яндекса, без Алисы — нужен токен", (state) => !!state.keys?.yandex],
+    ["homeassistant", "Home Assistant", "Ваш сервер Home Assistant", (state) => state.home_assistant?.configured],
+  ];
+
+  const ranges = [
+    {
+      key: "wake_sensitivity", label: "Чувствительность", min: 1, max: 10, step: 1,
+      hint: "Выше — слышит издалека, но чаще срабатывает зря. Ниже — звать нужно чётче.",
+      format: String, message: "Чувствительность сохранена",
+    },
+    {
+      key: "mic_gain_db", label: "Общее усиление микрофона", min: 0, max: 42, step: 3,
+      hint: "Если колонка слышит только вблизи. Прибавляйте по 6 дБ: слишком много — больше ложных срабатываний.",
+      format: (value) => `+${value} дБ`, message: "Общее усиление микрофона сохранено",
+    },
+    {
+      key: "mic_boost_db", label: "Усиление микрофона для ИИ", min: 5, max: 24, step: 1,
+      hint: "Минимум +5 дБ. Если ассистент переспрашивает, прибавьте ещё. На слово активации не влияет.",
+      format: (value) => `+${value} дБ`, message: "Усиление микрофона сохранено",
+    },
+  ];
+
+  const musicVolumeRange = {
+    key: "music_volume",
+    label: "Громкость музыки",
+    min: 10,
+    max: 100,
+    step: 5,
+    hint: "Для YouTube и плагинов. Громкость Яндекс Музыки задаёт сама колонка.",
+    format: (value) => `${value}%`,
+    message: "Громкость музыки сохранена",
+  };
+
+  const aliceDuckRange = {
+    key: "alice_duck_db",
+    label: "Насколько приглушать",
+    min: 6,
+    max: 30,
+    step: 2,
+    format: (value) => `−${value} дБ`,
+    message: "Глубина приглушения сохранена",
+  };
+
+  const nightDefaults = { enabled: false, from: "23:00", to: "08:00", voice: 20, bright: 10, speaker: 3 };
+</script>
+
+<script>
+  import SettingSelect from "#components/SettingSelect.svelte";
+  import SettingRange from "#components/SettingRange.svelte";
+  import { onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { page } from "$app/state";
+  import { goto } from "$app/navigation";
+  import { settingFor } from "#helpers/preferences.js";
+  import House from "./House.svelte";
+  import VoiceId from "./VoiceId.svelte";
+  import Rooms from "./Rooms.svelte";
+  import SystemSounds from "./SystemSounds.svelte";
+  import BluetoothCard from "./BluetoothCard/BluetoothCard.svelte";
+  import { api, toast } from "#helpers/core.js";
+  import { S, reload } from "#state/panelState.js";
+  import { musicData } from "#state/player.js";
+  import Lighting from "./Lighting/Lighting.svelte";
+  import NightMode from "./NightMode/NightMode.svelte";
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending = new SvelteSet();
+  let writes = Promise.resolve();
+  let state = $state.raw(S);
+  let rangesInEdit = $state({});
+  let settings = $derived(state.settings);
+  let word = $derived(settings.wake_word || "Джарвис");
+  let timezone = $derived(settings.timezone || "UTC");
+  let language = $derived(settings.language ?? "ru");
+  let current = $derived(settingFor(page.url));
+  let section = $derived(current?.[2].split("#")[1] || "audio");
+  let supportsBattery = $derived(state.speaker?.model_id === "mini3pro");
+  let battery = $state.raw(null);
+  let readingBattery = $state(false);
+  async function readBattery() {
+    readingBattery = true;
+    try {
+      battery = await api("POST", "/api/hw/battery", {}, { signal });
+    } catch (e) {
+      if (!signal.aborted) toast(e.message);
+    } finally {
+      readingBattery = false;
+    }
+  }
+  $effect(() => {
+    if (section === "system" && supportsBattery) void readBattery();
+    else battery = null;
+  });
+  $effect(() => {
+    if (section === "wake") void checkMics();
+  });
+  // Расписание открывается окном на главной; старые ссылки ведут туда.
+  $effect(() => {
+    const hash = page.url.hash;
+    if (hash === "#alarms" || hash === "#reminders") void goto("/" + hash, { replaceState: true });
+  });
+
+  let modes = $derived(settings.modes || {});
+  let vqe = $state.raw(null);
+  function patchMode(key,value) {
+    return save("modes",()=>({modes:{...state.settings.modes,[key]:value}}),"Настройки сохранены");
+  }
+  async function checkMics() {
+    try { vqe = await api("GET","/api/hw/vqe",undefined,{signal}); }
+    catch { vqe = null; }
+  }
+  let night = $derived({ ...nightDefaults, ...settings.night });
+  let tapScenes = $state.raw([]);
+  let haOn = $derived(!!state.home_assistant?.configured);
+  $effect(() => {
+    if (section !== "modes" || !haOn) return;
+    api("GET", "/api/home-assistant", undefined, { signal })
+      .then((data) => tapScenes = (data.entities || []).filter((e) => e.entity_id.startsWith("scene.")))
+      .catch(() => {});
+  });
+
+  onMount(() => () => controller.abort());
+
+  async function refresh() {
+    await reload();
+    state = S;
+  }
+
+  function enqueue(key, write) {
+    if (pending.has(key)) return writes;
+    pending.add(key);
+    const operation = writes.then(write).catch((error) => {
+      if (!signal.aborted) toast(error.message, true);
+    }).finally(() => pending.delete(key));
+    writes = operation;
+    return operation;
+  }
+
+  function save(key, getChanges, message) {
+    return enqueue(key, async () => {
+      const changes = getChanges();
+      await api("PUT", "/api/settings", changes);
+      const next = { ...settings, ...changes };
+      if (changes.home_use) next.home_use = { ...settings.home_use, ...changes.home_use };
+      state = { ...state, settings: next };
+      await refresh();
+      if (!signal.aborted) toast(typeof message === "function" ? message(changes) : message);
+    });
+  }
+
+  const presets = [["Ровно",[0,0,0]],["Бас",[4,0,-1]],["Вокал",[-2,3,1]],["Рок",[3,-1,3]],["Подкаст",[-4,3,0]]];
+  let eqIndex = $derived(presets.findIndex(([,bands])=>bands.every((n,i)=>settings.music_eq?.[i]===n)));
+
+  async function saveEq(index, value) {
+    const next = index < 0 ? [0, 0, 0] : [...(settings.music_eq || [0, 0, 0])];
+    if (index >= 0) next[index] = value;
+    await save("music_eq", () => ({ music_eq: next }), index < 0 ? "Эквалайзер сброшен" : "Эквалайзер сохранён");
+  }
+
+  function saveToggle(key, value, onMessage, offMessage) {
+    void save(key, () => ({ [key]: value }), value ? onMessage : offMessage);
+  }
+
+  function setPrefixes(owner, enabled) {
+    return enqueue("prefix-" + owner.id, async () => {
+      await api("POST", "/api/plugins/" + encodeURIComponent(owner.id) + "/voice-prefixes", enabled ? owner.prefixes : []);
+      await refresh();
+    });
+  }
+
+  function setWakeAccess(owner, recognizer) {
+    return enqueue("wake-" + owner.id, async () => {
+      const grant = recognizer ? { phrase: owner.phrase, stt: recognizer } : null;
+      await api("POST", "/api/plugins/" + encodeURIComponent(owner.id) + "/wake-access", { grant });
+      await refresh();
+    });
+  }
+
+  let rebooting = $state(false);
+  let wifiApStarting = $state(false);
+  async function startWifiAp() {
+    if (wifiApStarting) return;
+    if (!confirm("Включить точку доступа YaJarvis-Setup? Колонка временно отключится от текущего Wi-Fi (до 10 минут или до выбора новой сети).")) {
+      return;
+    }
+    wifiApStarting = true;
+    try {
+      const res = await api("POST", "/api/wifi/setup/start");
+      toast(`Точка доступа ${res?.ssid || "YaJarvis-Setup"} запускается — подключитесь с телефона к ней`);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      wifiApStarting = false;
+    }
+  }
+  function saveNoAlice(value) {
+    if (value && !confirm("Выключить Алису? Таймеры, громкость и умный дом будут работать напрямую через Джарвис. Джарвис перезапустится, это займёт около 20 секунд.")) {
+      return;
+    }
+    void enqueue("standalone_no_alice", async () => {
+      const res = await api("POST", "/api/standalone/no-alice", { enabled: value });
+      state = { ...state, settings: { ...settings, standalone_no_alice: value } };
+      if (res?.reboot_required) {
+        void refresh();
+        if (!signal.aborted) toast("Флаг переключён — перезагрузите колонку кнопкой ниже");
+      } else if (!signal.aborted) {
+        toast(value ? "Выключаю Алису — Джарвис перезапустится" : "Возвращаю Алису — Джарвис перезапустится");
+      }
+    });
+  }
+  async function rebootSpeaker() {
+    if (rebooting || !confirm("Перезагрузить колонку сейчас?")) return;
+    rebooting = true;
+    try {
+      await api("POST", "/api/standalone/reboot");
+      toast("Колонка перезагружается…");
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      rebooting = false;
+    }
+  }
+
+  function saveService(id, name, value) {
+    void save(id, () => ({ home_use: { [id]: value } }), `${name}: ${value ? "используется" : "не используется"}`);
+  }
+
+  function saveText(event, key) {
+    const input = event.currentTarget;
+    const value = input.value.trim();
+    input.value = value;
+    const message = key === "city"
+      ? "Город сохранён"
+      : key === "local_domain"
+        ? (value ? `Локальный домен сохранён: http://${value.replace(/\.local\.?$/i, "").toLowerCase()}.local` : "Локальный домен по умолчанию: http://yajarvis.local")
+        : value ? `Колонка стоит: ${value}` : "Комната колонки не задана";
+    void save(key, () => ({ [key]: value }), message);
+  }
+
+  function saveTimezone(event) {
+    const input = event.currentTarget;
+    const value = input.value;
+    input.value = timezone;
+    void save("timezone", () => ({ timezone: value }), "Часовой пояс сохранён — время в журнале тоже по нему");
+  }
+
+  function saveLanguage(value, label) {
+    void save("language", () => ({ language: value }), value ? `Язык: ${label}` : "Язык определяется сам");
+  }
+
+  function saveRange(range, value) {
+    const { key, message } = range;
+    return save(key, () => ({ [key]: value }), message);
+  }
+
+  function saveNight(key, value) {
+    return save("night." + key, () => ({ night: { ...night, [key]: value } }), ({ night }) =>
+      night.enabled ? `Ночной режим: ${night.from}–${night.to}` : "Ночной режим выключен");
+  }
+</script>
+
+{#snippet settingSection(title, description, fields)}
+  <section class="sec">
+    <div class="sec-h"><h2>{title}</h2>{#if description}<p>{description}</p>{/if}</div>
+    <div class="sec-b">{@render fields()}</div>
+  </section>
+{/snippet}
+
+{#snippet toggle(label, key, checked, onChange, hint = "")}
+  <div class="f">
+    <label for={"speaker-" + key}>{label}</label>
+    <SettingSelect id={"speaker-" + key} {label} value={checked} disabled={pending.has(key)} onchange={onChange} />
+    {#if hint}<small>{hint}</small>{/if}
+  </div>
+{/snippet}
+
+<header class="ph"><h1>{current?.[1]}</h1></header>
+
+
+
+{#snippet wakeAccess()}
+  {#each state.plugin_wakes.commands as owner (owner.id)}
+    {@render toggle(owner.name + " · после «" + word + "»", "prefix-" + owner.id,
+      owner.approved.length > 0, (enabled) => setPrefixes(owner, enabled),
+      "Начало команды: " + owner.prefixes.join(", ") + (owner.approved.length && owner.approved.join() !== owner.prefixes.join() ? ". Список изменился: для нового списка выключите доступ и включите снова." : ""))}
+  {/each}
+  {#each state.plugin_wakes.owners as owner (owner.id)}
+    <div class="f">
+      <label for={"wake-" + owner.id}>{owner.name} · «{owner.phrase || owner.grant?.phrase}»</label>
+      <select id={"wake-" + owner.id} value={owner.grant?.stt || ""}
+        disabled={pending.has("wake-" + owner.id)}
+        onchange={(event) => {
+          const field = event.currentTarget;
+          const selected = field.value;
+          field.value = owner.grant?.stt || "";
+          void setWakeAccess(owner, selected);
+        }}>
+        <option value="">Доступ выключен</option>
+        {#if owner.grant && !state.plugin_wakes.recognizers.some((r) => r.id === owner.grant.stt)}
+          <option value={owner.grant.stt} disabled>{owner.grant.stt} · недоступен</option>
+        {/if}
+        {#each state.plugin_wakes.recognizers as recognizer}
+          <option value={recognizer.id} disabled={!owner.running || !owner.available}>
+            Разрешить через {recognizer.name}
+          </option>
+        {/each}
+      </select>
+      {#if !state.spotcmd_available}<small>На колонке недоступен распознаватель коротких команд.</small>
+      {:else if !owner.available}<small>Фраза недоступна на этой колонке или занята системной командой.</small>
+      {:else if !owner.running}<small>Для вызова включите плагин.</small>
+      {:else if !state.plugin_wakes.recognizers.length}<small>Включите плагин локального распознавания речи.</small>
+      {:else if owner.grant && !owner.ready}<small>Назначение недоступно. Проверьте фразу и распознаватель.</small>{/if}
+    </div>
+  {/each}
+{/snippet}
+
+{#snippet homeFields()}
+  {@const yandexMusicPluginReady = (state.plugins?.enabled || []).includes("yandex-music")}
+    {#each services as [id, name, description, ready] (id)}
+      {@const disabledByStandalone = !!settings.standalone_no_alice && (id === "alice" || (id === "yandexmusic" && !yandexMusicPluginReady))}
+      {@const available = !!ready(state) && !disabledByStandalone}
+      {@const checked = available && settings.home_use?.[id] !== false}
+      <div class="f">
+        <label for={"home-" + id}>{name}</label>
+        <SettingSelect id={"home-" + id} label={name} value={checked} disabled={!available || pending.has(id)}
+          onchange={(next) => saveService(id, name, next)} />
+        <small>{description}{#if id === "yandexmusic" && settings.standalone_no_alice}{#if yandexMusicPluginReady} · через плагин «Яндекс Музыка» (без Алисы){:else} · без Алисы нужен <a href="/connections">плагин «Яндекс Музыка»</a>{/if}{:else if disabledByStandalone} · отключено режимом «Без Алисы»{:else if !ready(state)} · <a href="/connections">сначала подключите</a>{/if}</small>
+      </div>
+    {/each}
+{/snippet}
+
+{#snippet standaloneFields()}
+  {@render toggle("Режим без Алисы", "standalone_no_alice", !!settings.standalone_no_alice,
+    saveNoAlice,
+    "Таймеры, громкость, Bluetooth и умный дом — у Джарвиса. Переключается сразу; если микрофоны или часы не подхватятся, перезагрузите колонку.")}
+  {#if state.standalone?.reboot_required}
+    <div class="f">
+      <label for="speaker-reboot">{settings.standalone_no_alice ? "Алиса ещё работает" : "Алиса ещё не вернулась"}</label>
+      <button id="speaker-reboot" type="button" class="btn" disabled={rebooting} onclick={rebootSpeaker}>
+        {rebooting ? "Перезагружаю…" : "Перезагрузить"}
+      </button>
+      <small>Если через минуту ничего не изменилось, перезагрузите колонку.</small>
+    </div>
+  {/if}
+  {#if settings.standalone_no_alice && state.standalone?.alice_running === false && !state.speaker?.mic && !state.speaker?.muted}
+    <p class="muted">Алиса выключена. Микрофон пока не передаёт звук. Джарвис пробует восстановить захват. Подробности в разделе «Логи».</p>
+  {:else if state.standalone?.vqe_fallback_raw}
+    <p class="muted">Микрофон работает в резервном режиме без штатного VQE/шумоподавления — на громкой музыке распознавание может ухудшаться.</p>
+  {/if}
+
+  {#if !settings.standalone_no_alice}
+  {@render toggle("Локальные таймеры и будильники", "native_timers", settings.native_timers !== false,
+    (value) => saveToggle("native_timers", value, "Локальные таймеры и будильники включены", "Локальные таймеры и будильники выключены"),
+    "Таймеры, будильники и напоминания ведёт Джарвис, а не Алиса.")}
+  {/if}
+  {#if state.standalone?.rnnt_available}
+    {@render modeSwitch("offline_speech","Распознавать команды на колонке","Быстрые команды без интернета. Фразы для ответов — в разделе «Голос» ассистента.")}
+  {/if}
+  {#if state.standalone?.alice_confirmations_available}
+    {@render modeSwitch("alice_confirmations","Короткие ответы Алисы","После команды для света или таймера колонка сразу скажет «Есть» или «Хорошо».")}
+  {/if}
+  {#if state.standalone?.offline_commands_available === false}
+    <p class="muted">Офлайн-команды умного дома недоступны на этой прошивке.</p>
+  {:else}
+    {@render toggle("Офлайн-команды умного дома", "offline_home_commands", !!settings.offline_home_commands,
+      (value) => saveToggle("offline_home_commands", value, "Офлайн-команды умного дома включены", "Офлайн-команды умного дома выключены"),
+      "«Включи свет», «закрой шторы» — без слова активации и без интернета.")}
+  {/if}
+{/snippet}
+
+
+{#snippet wifiSetupFields()}
+  <div class="f">
+    <label for="s-local-domain">Локальный домен (.local)</label>
+    <input id="s-local-domain" type="text" value={settings.local_domain || ""} disabled={pending.has("local_domain")}
+      placeholder="yajarvis" autocomplete="off" spellcheck="false" onchange={(event) => saveText(event, "local_domain")}>
+    <small>Адрес панели: http://{state.speaker?.local_domain || "yajarvis.local"}{state.speaker?.panel_port && state.speaker.panel_port !== 80 ? `:${state.speaker.panel_port}` : ""}</small>
+  </div>
+  <div class="f">
+    <label for="wifi-ap">Другая сеть Wi-Fi</label>
+    <button id="wifi-ap" type="button" class="btn" disabled={wifiApStarting} onclick={startWifiAp}>
+      {wifiApStarting ? "Включаю…" : "Включить точку доступа"}
+    </button>
+    <small>Колонка включит сеть YaJarvis-Setup для настройки. То же — 5 нажатий кнопки микрофона.</small>
+  </div>
+{/snippet}
+
+{#snippet locationFields()}
+  <div class="f">
+    <label for="s-room">Комната</label>
+    <input id="s-room" type="text" list="s-rooms" value={settings.speaker_room || ""} disabled={pending.has("speaker_room")}
+      placeholder="Например, Зал" autocomplete="off" onchange={(event) => saveText(event, "speaker_room")}>
+    <datalist id="s-rooms">
+      {#each state.rooms || [] as room}<option value={room}></option>{/each}
+    </datalist>
+    <small>«Выключи свет» без названия комнаты Джарвис выполнит здесь.</small>
+  </div>
+  <div class="f">
+    <label for="s-city">Город</label>
+    <input id="s-city" type="text" value={settings.city || ""} disabled={pending.has("city")}
+      placeholder="Например, Москва" onchange={(event) => saveText(event, "city")}>
+  </div>
+  <div class="f">
+    <label for="s-tz">Часовой пояс</label>
+    <select id="s-tz" value={timezone} disabled={pending.has("timezone")} onchange={saveTimezone}>
+      {#if !timezones.some(([id]) => id === timezone)}
+        <option value={timezone}>{timezone}</option>
+      {/if}
+      {#each timezones as [id, label] (id)}<option value={id}>{label}</option>{/each}
+    </select>
+  </div>
+{/snippet}
+
+{#snippet wakeFields()}
+
+  {@render toggle("Откликаться на слово активации", "wake_enabled", !!settings.wake_enabled,
+    (value) => saveToggle("wake_enabled", value, "Джарвис снова слушает", "Джарвис больше не откликается на слово"),
+    "Выключите, если Джарвис нужен только по кнопке «Поговорить». Алиса работает в любом случае.")}
+  {@render toggle("Перебивать ответ словом активации", "wake_interrupt", settings.wake_interrupt !== false,
+    (value) => saveToggle("wake_interrupt", value, "Слово активации перебивает ответ", "Слово активации не перебивает ответ"),
+    "Отключите, если колонка обрывает свой ответ на первом слове. «Стоп» работает всегда.")}
+  {@render toggle("Перебивать голосом", "voice_barge_in", settings.voice_barge_in !== false,
+    (value) => saveToggle("voice_barge_in", value, "Джарвиса можно перебить голосом", "Перебивание голосом выключено"),
+    "Начните говорить во время ответа — Джарвис замолчит и выслушает. Выключите, если Gemini обрывает сам себя.")}
+  {@render toggle("Звук окончания", "end_chime", settings.end_chime === true,
+    (value) => saveToggle("end_chime", value, "Звук окончания включён", "Звук окончания выключен"),
+    "Короткий нисходящий сигнал, когда Джарвис перестал слушать после ответа.")}
+  {@render toggle("Быстрый отклик", "wake_reply_enabled", settings.wake_reply_enabled !== false,
+    (value) => saveToggle("wake_reply_enabled", value, "Отклик включён", "Отклик выключен"),
+    "После слова активации Джарвис отвечает голосом или коротким сигналом.")}
+  {#if settings.wake_reply_enabled !== false}
+    <div class="f">
+      <label for="wake-reply-sound">Чем откликаться</label>
+      <SettingSelect id="wake-reply-sound" label="Чем откликаться" value={settings.wake_reply_sound || "voice"}
+        options={[["voice", "Голосом («угу»)"], ["alice", "Системным звуком"]]} disabled={pending.has("wake_reply_sound")}
+        onchange={(id) => save("wake_reply_sound", () => ({ wake_reply_sound: id }), id === "alice" ? "Отклик системным звуком" : "Отклик голосом")} />
+    </div>
+    {@render toggle("Мгновенный отклик", "wake_reply_instant", !!settings.wake_reply_instant,
+      (value) => saveToggle("wake_reply_instant", value, "Отклик сразу вместе с кольцом", "Отклик после короткой паузы"),
+      "Звук сразу, вместе с кольцом. Выключено — ждёт 0,15 с и не перебивает слитную фразу.")}
+  {/if}
+  {@render toggle("Озвучивать ошибки Алисой", "voice_error_alice", settings.voice_error_alice !== false,
+    (value) => saveToggle("voice_error_alice", value, "Алиса сообщит, если голосовой ИИ не ответит", "Голосовые уведомления об ошибках выключены"),
+    "Если голосовой движок недоступен, Алиса коротко назовёт причину. Ночью молчит.")}
+  {@render toggle("Проверять имя перед ответом", "wake_check", !!settings.wake_check,
+    (value) => saveToggle("wake_check", value, "Сначала проверяю имя, потом отвечаю", "Отклик сразу, как у Алисы"),
+    "Меньше ложных срабатываний, но отклик на полсекунды позже.")}
+  {#each ranges as range (range.key)}
+    <div class="f">
+      <label for={"speaker-" + range.key}>{range.label}</label>
+      <SettingRange id={"speaker-" + range.key} label={range.label} min={range.min} max={range.max} step={range.step}
+        value={settings[range.key] ?? range.min} format={range.format} disabled={pending.has(range.key)}
+        onchange={(value) => saveRange(range, value)} />
+      {#if range.hint}<small>{range.hint}</small>{/if}
+    </div>
+  {/each}
+{/snippet}
+
+{#snippet voiceIdFields()}
+  {@render toggle("Узнавать по голосу", "bio_enabled", !!settings.bio_enabled,
+    (value) => saveToggle("bio_enabled", value, "Колонка узнаёт голоса", "Голоса не определяются"),
+    "Имя узнанного человека уходит выбранному ИИ в начале разговора. Dot имя не получает. Это не защита: доступ к ассистенту голос не ограничивает.")}
+  <VoiceId {settings} assistants={state.profiles || []} active={state.active || ""} {pending} {save} />
+{/snippet}
+
+{#snippet batteryFields()}
+  <div class="f">
+    <label for="battery-refresh" aria-live="polite">
+      {battery.battery_percent == null ? "Заряд недоступен" : `Уровень заряда · ${battery.battery_percent}%`}
+    </label>
+    <button id="battery-refresh" type="button" class="btn" disabled={readingBattery} onclick={readBattery}>
+      {readingBattery ? "Обновляю…" : "Обновить"}
+    </button>
+    {#if battery.charger_connected != null}
+      <small>{battery.charger_connected ? "Внешнее питание подключено" : "Работа от аккумулятора"}</small>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet diagnosticsFields()}
+  {@render toggle("Защита от ложных срабатываний", "counteractivation_enabled", !!settings.counteractivation_enabled,
+    (value) => saveToggle("counteractivation_enabled", value, "Защита от ложных срабатываний включена", "Защита от ложных срабатываний выключена"),
+    "Отличает живой голос от телевизора. Нужен модуль jarvis-bio.")}
+  <div class="f">
+    <label for="mic-check">Микрофоны</label>
+    <button id="mic-check" type="button" class="btn" onclick={checkMics}>Проверить</button>
+    <small>
+      {#if vqe?.mic_health?.length}
+        {#each vqe.mic_health as value,i}<span class:err={value<0.5}>{i ? " · " : ""}№{i+1} {Math.round(value*100)}%</span>{/each}{#if vqe.degraded || vqe.mic_health.some(v=>v<0.5)}<span class="err"> · низкая оценка, повторите проверку во время речи</span>{/if}
+      {:else}Штатная оценка микрофонов сейчас недоступна.{/if}
+      {#if state.speaker?.mics?.levels?.length}
+        {@const mics = state.speaker.mics}
+        Всего: {mics.levels.length}{#if mics.broken?.length}, <b class="err">похоже, не работает №{mics.broken.join(", №")}</b>{/if}{#if mics.ambient_spl != null} · шум в комнате ≈ {Math.round(mics.ambient_spl)} дБ{/if}.
+      {/if}
+    </small>
+  </div>
+  {#if !state.speaker.wake_model}
+    <p class="note">Модель слова ещё не установлена — пока Джарвиса можно позвать только кнопкой «Поговорить» на главной.</p>
+  {/if}
+{/snippet}
+
+{#snippet maintenanceFields()}
+  {@render toggle("Ночное обслуживание","maintenance",!!settings.maintenance,
+    (value)=>save("maintenance",()=>({maintenance:value}),value?"Колонка будет проверять себя раз за ночь":"Ночное обслуживание выключено"),
+    "Раз за ночь, без звука: копия настроек на самой колонке, проверка микрофона и места, запуск упавших плагинов. Итог в отчёте диагностики.")}
+  {@render toggle("Сторож","watchdog",!!settings.watchdog,
+    (value)=>save("watchdog",()=>({watchdog:value}),value?"Сторож включён":"Сторож выключен"),
+    "Если микрофон пропал на три минуты или панель не отвечает, Джарвис перезапускает сам себя (не чаще раза в полчаса и трёх раз за загрузку; не во время будильника). Алису и саму колонку не трогает.")}
+{/snippet}
+
+{#snippet languageFields()}
+  <div class="f">
+    <label for="speaker-language">Язык общения</label>
+    <SettingSelect label="Язык общения" id="speaker-language" options={languages} value={language}
+      disabled={pending.has("language")} onchange={saveLanguage} />
+  </div>
+{/snippet}
+
+
+{#snippet hearingFields()}
+  <div class="f">
+    <label for={"speaker-" + musicVolumeRange.key}>{musicVolumeRange.label}</label>
+    <SettingRange id={"speaker-" + musicVolumeRange.key} label={musicVolumeRange.label} min={musicVolumeRange.min} max={musicVolumeRange.max} step={musicVolumeRange.step}
+      value={settings[musicVolumeRange.key] ?? 50} format={musicVolumeRange.format} disabled={pending.has(musicVolumeRange.key)}
+      onchange={(value) => saveRange(musicVolumeRange, value)} />
+    {#if musicVolumeRange.hint}<small>{musicVolumeRange.hint}</small>{/if}
+  </div>
+  {@render toggle("Приглушать музыку Алисы при разговоре", "alice_duck", settings.alice_duck !== false,
+    (value) => saveToggle("alice_duck", value, "Музыка Алисы будет приглушаться при разговоре", "Музыка Алисы больше не приглушается"),
+    "Когда играет музыка Алисы и вы зовёте Джарвиса, громкость колонки на время разговора уменьшается. Голос Джарвиса остаётся прежним.")}
+  <div class="f" class:off={settings.alice_duck === false}>
+    <label for={"speaker-" + aliceDuckRange.key}>{aliceDuckRange.label}</label>
+    <SettingRange id={"speaker-" + aliceDuckRange.key} label={aliceDuckRange.label} min={aliceDuckRange.min} max={aliceDuckRange.max} step={aliceDuckRange.step}
+      value={settings[aliceDuckRange.key] ?? 14} format={aliceDuckRange.format} disabled={settings.alice_duck === false || pending.has(aliceDuckRange.key)}
+      onchange={(value) => saveRange(aliceDuckRange, value)} />
+  </div>
+  <div class="f">
+    <label for="volume-mode">Автогромкость</label>
+    <select id="volume-mode" value={settings.smart_speaker_volume ? "speaker" : settings.smart_volume ? "voice" : "off"}
+      onchange={e=>{const v=e.currentTarget.value; void save("auto_volume",()=>({smart_volume:v==="voice",smart_speaker_volume:v==="speaker"}),"Автогромкость сохранена")}}>
+      <option value="off">Выключена</option><option value="voice">Только голос</option><option value="speaker">Вся колонка</option>
+    </select>
+  </div>
+  {#if (state.music_providers || []).length + (!settings.standalone_no_alice ? 1 : 0) > 1 || settings.music_source === "alice"}
+  <div class="f">
+    <label for="music-source">Основной источник музыки</label>
+    <select id="music-source" value={settings.standalone_no_alice && settings.music_source === "alice" ? "" : (settings.music_source || "")} disabled={pending.has("music_source")}
+      onchange={e=>{const v=e.currentTarget.value; void save("music_source",()=>({music_source:v}),"Источник музыки сохранён").then(()=>musicData())}}>
+      <option value="">Автоматически</option>
+      {#if !settings.standalone_no_alice}<option value="alice">Алиса (Яндекс Музыка)</option>{/if}
+      {#each state.music_providers as p (p.id)}<option value={p.id}>{p.name}{p.ready ? "" : " (не подключено)"}</option>{/each}
+    </select>
+  </div>
+  {/if}
+{/snippet}
+
+{#snippet equalizerFields()}
+  <div class="f">
+    <label for="music-tone">Пресет</label>
+    <select id="music-tone" value={eqIndex} disabled={pending.has("music_eq")}
+      onchange={e=>{const [title,bands]=presets[e.currentTarget.value];void save("music_eq",()=>({music_eq:bands}),title)}}>
+      {#each presets as [title],i}<option value={i}>{title}</option>{/each}
+      {#if eqIndex===-1}<option value={-1} disabled>Свой</option>{/if}
+    </select>
+  </div>
+  {#each [["Бас", 0], ["Середина", 1], ["Верха", 2]] as [label, i] (i)}
+    <div class="f">
+      <label for={"eq-" + i}>{label}</label>
+      <SettingRange id={"eq-" + i} {label} min={-12} max={12} step={1} value={(settings.music_eq || [0, 0, 0])[i] ?? 0}
+        format={(value) => (value > 0 ? "+" : "") + value + " дБ"} disabled={pending.has("music_eq")}
+        onchange={(value) => saveEq(i, value)} />
+    </div>
+  {/each}
+{/snippet}
+
+{#snippet modeSwitch(key,title,help)}
+  {@render toggle(title,"modes",!!modes[key],v=>patchMode(key,v),help)}
+{/snippet}
+
+{#snippet modeFields()}
+  {@render modeSwitch("lock_buttons","Блокировка кнопок","Кнопка микрофона и остановка сигнала остаются доступны.")}
+  {#if tapScenes.length || settings.double_tap_scene}
+    <div class="f">
+      <label for="double-tap">Двойное касание «Алисы»</label>
+      <select id="double-tap" value={settings.double_tap_scene || ""} disabled={pending.has("double_tap_scene")}
+        onchange={e=>{const v=e.currentTarget.value; void save("double_tap_scene",()=>({double_tap_scene:v}),"Жест сохранён")}}>
+        <option value="">Слушать без имени</option>
+        {#each tapScenes as scene (scene.entity_id)}<option value={scene.entity_id}>{scene.attributes?.friendly_name || scene.entity_id}</option>{/each}
+        {#if settings.double_tap_scene && !tapScenes.some(s=>s.entity_id===settings.double_tap_scene)}<option value={settings.double_tap_scene}>{settings.double_tap_scene}</option>{/if}
+      </select>
+    </div>
+  {/if}
+  {@render modeSwitch("dnd","Не беспокоить","Напоминания и объявления молчат, их можно спросить: «что я пропустил». Таймеры и будильники прозвучат.")}
+  {#if modes.dnd}
+    <div class="f">
+      <label for="dnd-from">Время</label>
+      <span class="ctl">
+        <input id="dnd-from" type="time" aria-label="С" value={modes.from} onchange={e=>patchMode("from",e.currentTarget.value)}>
+        <span>–</span>
+        <input type="time" aria-label="До" value={modes.to} onchange={e=>patchMode("to",e.currentTarget.value)}>
+      </span>
+      <small>{modes.from===modes.to ? "Круглосуточно" : settings.dnd_now ? "Сейчас включён" : "Сейчас выключен"}</small>
+    </div>
+    {@render modeSwitch("clock_in_dnd","Часы в режиме «Не беспокоить»","")}
+  {/if}
+{/snippet}
+
+{#snippet clockFields(manual)}
+  {@render modeSwitch("clock","Показывать время","Таймер отображается даже при выключенных часах.")}
+  {#if manual}
+  <div class="f">
+    <label for="clock-bright">Яркость дисплея</label>
+    <SettingRange id="clock-bright" label="Яркость дисплея" min={1} max={100} value={modes.brightness ?? 100}
+      format={(value) => value + "%"} oninput={(value) => rangesInEdit.clock = value}
+      onchange={async (value) => { await patchMode("brightness", value); delete rangesInEdit.clock; }} />
+  </div>
+  {/if}
+{/snippet}
+<div class="device-body" data-section={section}>
+{#if section==="audio"}
+{@render settingSection("Воспроизведение",
+  "",
+  hearingFields)}
+  {@render settingSection("Эквалайзер", "", equalizerFields)}
+  <Rooms {settings} {pending} {save}/>
+
+{:else if section==="sounds"}
+  <SystemSounds {settings} {pending} {save} />
+{:else if section==="bluetooth"}
+  {@render settingSection("Wi-Fi", "", wifiSetupFields)}
+  <BluetoothCard />
+{:else if section==="house"}
+  <House />
+{:else if section==="wake"}
+{@render settingSection("Активация", "Общие настройки для всех ассистентов", wakeFields)}
+{#if state.standalone?.bio_available}
+  {@render settingSection("Голоса", "Колонка узнаёт, кто говорит, и ассистент обращается по имени", voiceIdFields)}
+{/if}
+{@render settingSection("Диагностика", "Состояние микрофонов и защита от ложных срабатываний", diagnosticsFields)}
+
+{#if state.plugin_wakes?.owners?.length || state.plugin_wakes?.commands?.length}
+  {@render settingSection("Голосовой доступ плагинов",
+    "Для команд после имени плагин получает подходящий текст. Для отдельного слова выберите, кому передавать звук на распознавание.", wakeAccess)}
+{/if}
+
+{:else if section==="light"}
+  <Lighting {clockFields} clockOn={modes.clock} brightness={rangesInEdit.clock ?? modes.brightness ?? 100} />
+
+{:else if section==="modes"}
+  {@render settingSection("Кнопки и уведомления","Ограничения и расписание",modeFields)}
+<NightMode {night} now={settings.night_now} leds={state.speaker.leds} {pending} save={saveNight} />
+
+{:else if section==="alice"}
+  {@render settingSection("Кто выполняет команды","Выберите, какие задачи Джарвис выполняет на колонке.",standaloneFields)}
+{:else if section==="system"}
+  {#if supportsBattery && battery?.present}
+    {@render settingSection("Аккумулятор", "", batteryFields)}
+  {/if}
+  {@render settingSection("Местоположение","Для часов, погоды и умного дома",locationFields)}
+  {@render settingSection("Язык","Распознавание и ответы",languageFields)}
+  {@render settingSection("Умный дом и музыка", "", homeFields)}
+  {@render settingSection("Обслуживание", "", maintenanceFields)}
+{/if}
+
+</div>
+
+<style>
+  .f.off :global(.rng) {opacity:.4}
+</style>

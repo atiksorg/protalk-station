@@ -1,0 +1,117 @@
+.preview {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+
+.dialog {
+  width: min(680px, 100% - 40px);
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--soft-line);
+  border-radius: 26px;
+  background: #1c1c24;
+  box-shadow: 0 30px 80px -20px rgb(0 0 0 / .8);
+  color: var(--fg);
+}
+
+:global(.view.enter) > .dialog[open] {
+  animation: editor-in .45s cubic-bezier(.34, 1.4, .64, 1);
+}
+
+.dialog::backdrop {
+  background: rgb(5 5 8 / .6);
+  backdrop-filter: blur(6px);
+}
+
+.editor {
+  display: grid;
+  gap: 16px;
+  padding: 26px;
+}
+
+.editor :global(.card-head) {
+  margin: 0;
+}
+
+.editor textarea {
+  min-height: 220px;
+  line-height: 21px;
+}
+
+.textLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.preset {
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  color: var(--ink2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, transform .2s var(--spring);
+}
+
+.preset:hover {
+  border-color: var(--acc);
+  color: var(--fg);
+}
+
+.preset:active {
+  transform: scale(.94);
+}
+
+@keyframes editor-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .dialog {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - 16px);
+    border-bottom: 0;
+    border-radius: 24px 24px 0 0;
+  }
+
+  :global(.view.enter) > .dialog[open] {
+    animation: sheet-in .38s var(--ease);
+  }
+
+  .editor {
+    padding: 22px 18px calc(22px + env(safe-area-inset-bottom));
+  }
+
+  @keyframes sheet-in {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: none;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(.view.enter) > .dialog[open] {
+    animation: none;
+  }
+
+  .preset {
+    transition: none;
+  }
+}
