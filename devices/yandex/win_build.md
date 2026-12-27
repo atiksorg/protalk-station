@@ -7,7 +7,26 @@
 
 ---
 
-## 1. Базовые требования (для сборки установщика `.exe`)
+## Быстрая автоматическая сборка `.exe` (рекомендуется)
+
+В папке `devices\yandex` лежат готовые скрипты **`build-exe.bat`** и **`build-exe.ps1`**. Они сами проверяют и при необходимости устанавливают все зависимости (**Node.js 22+**, **Visual Studio Build Tools C++**, **Rust 1.85+ MSVC**), собирают веб-интерфейс установщика, компилируют `.exe` и (по желанию) регистрируют схему `protalk-station://` и файлы `.protalk` в Windows.
+
+- **Самый простой способ:** дважды кликните по **`devices\yandex\build-exe.bat`** (скрипт задаст 4 коротких вопроса со значениями по умолчанию — достаточно нажимать `Enter`).
+- **Запуск из PowerShell:**
+  ```powershell
+  cd devices\yandex
+  powershell -ExecutionPolicy Bypass -File .\build-exe.ps1
+  ```
+- **Полностью тихая сборка без вопросов:**
+  ```powershell
+  .\build-exe.bat -NonInteractive -Version 1.0.0 -Repo protalk/station
+  ```
+
+Готовый файл появится в `devices\yandex\build\setup\ProTalkStationSetup-windows-amd64.exe` (рядом сохранится `.sha256`).
+
+---
+
+## 1. Базовые требования (для ручной сборки установщика `.exe`)
 
 Установите на Windows:
 
