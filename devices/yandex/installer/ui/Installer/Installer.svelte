@@ -58,7 +58,7 @@
 <main class={styles.wrap}>
   <header class={styles.topbar}>
     <div class={styles.brand}>
-      <img src="https://account.pro-talk.ru/static/assets/ptalk_ng.png" alt="ProTalk" width="28" height="28" style="border-radius: 6px; object-fit: contain;" />
+      <img src="./ptalk_ng.png" alt="ProTalk" width="28" height="28" style="border-radius: 6px; object-fit: contain;" />
       <span>ProTalk Station<small>Яндекс Колонка</small></span>
     </div>
     <div class={styles.topMeta}>

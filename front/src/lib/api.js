@@ -72,6 +72,14 @@ export function removeDeviceBinding(bindingId) {
   return request("DELETE", `/api/bindings/${encodeURIComponent(bindingId)}`);
 }
 
+export const SERVICE_PUBLIC_URL = "https://station.pro-talk.ru";
+export const WINDOWS_INSTALLER_REPO_URL = "https://gitverse.ru/atiks/protalk-station-win-client";
+export const WINDOWS_INSTALLER_URL =
+  "https://gitverse.ru/atiks/protalk-station-win-client/content/master/ProTalkStationSetup-windows-amd64.exe";
+
 export function getInstallerDownloadUrl(os) {
+  if (os === "windows") {
+    return WINDOWS_INSTALLER_URL;
+  }
   return `/api/installer/download?os=${encodeURIComponent(os)}`;
 }

@@ -29,12 +29,12 @@ mod discovery;
 include!(concat!(env!("OUT_DIR"), "/ui_files.rs"));
 
 const REPO: &str = match option_env!("JARVIS_REPO") {
+    Some("") | None => "newfpv/YaJarvis",
     Some(s) => s,
-    None => "newfpv/YaJarvis",
 };
 const VERSION: &str = match option_env!("JARVIS_VERSION") {
+    Some("") | None => "dev",
     Some(s) => s,
-    None => "dev",
 };
 const STAGE: &str = "/tmp/jarvis-setup-stage";
 const AUTOSTART_MANUAL: &str = "jarvis-autostart-manual";
@@ -1044,55 +1044,65 @@ async fn payload(app: &Setup, arch: &str) -> Result<Vec<u8>, String> {
     let name = format!("station-{arch}.zip");
     let (dir, explicit) = payload_dir();
     if let Some(dir) = dir {
+        let local_path = dir.join(&name);
         let local_name = name.clone();
         let local = tokio::task::spawn_blocking(move || local_payload(&dir, &local_name, !explicit))
             .await
             .map_err(|error| error.to_string())??;
         if let Some(bytes) = local {
-            app.log(&format!("Использую локальную прошивку {name}"));
+            app.log(&format!("Использую локальную прошивку: {}", local_path.display()));
             return Ok(bytes);
         }
         if explicit {
             return Err(format!("В указанной папке нет {name}"));
         }
     }
-    app.log("Скачиваю прошивку с GitHub…");
-    let url = if let Some(url) = option_env!("JARVIS_SETUP_ASSETS") {
-        url.to_owned()
+    let base_url = if let Some(url) = option_env!("JARVIS_SETUP_ASSETS").filter(|s| !s.is_empty()) {
+        url.trim_end_matches('/').to_owned()
     } else if VERSION == "dev" {
         format!("https://github.com/{REPO}/releases/latest/download")
     } else {
         format!("https://github.com/{REPO}/releases/download/v{VERSION}")
     };
+    let asset_url = format!("{base_url}/{name}");
+    let sums_url = format!("{base_url}/SHA256SUMS");
+    app.log(&format!("Скачиваю прошивку: {asset_url}"));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(100))
         .build()
         .map_err(|e| e.to_string())?;
     let mut response = client
-        .get(format!("{url}/{name}"))
+        .get(&asset_url)
         .send()
         .await
-        .map_err(|e| format!("Не удалось скачать {name}: {e}"))?
+        .map_err(|e| format!("Не удалось скачать {asset_url}: {e}"))?
         .error_for_status()
-        .map_err(|_| "Пакет для вашей колонки недоступен")?;
+        .map_err(|e| match e.status() {
+            Some(status) => format!("Пакет для вашей колонки недоступен (HTTP {status}): {asset_url}"),
+            None => format!("Пакет для вашей колонки недоступен: {asset_url}"),
+        })?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("Скачивание {name} с GitHub оборвалось: {e}"))?
+        .map_err(|e| format!("Скачивание {asset_url} оборвалось: {e}"))?
     {
         if bytes.len() + chunk.len() > MAX_PAYLOAD {
             return Err("Пакет больше допустимого размера".into());
         }
         bytes.extend_from_slice(&chunk);
     }
+    app.log(&format!("Проверяю контрольные суммы: {sums_url}"));
     let sums = client
-        .get(format!("{url}/SHA256SUMS"))
+        .get(&sums_url)
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Не удалось скачать {sums_url}: {e}"))?
         .error_for_status()
-        .map_err(|_| "Контрольные суммы пакета недоступны")?
+        .map_err(|e| match e.status() {
+            Some(status) => format!("Контрольные суммы пакета недоступны (HTTP {status}): {sums_url}"),
+            None => format!("Контрольные суммы пакета недоступны: {sums_url}"),
+        })?
         .text()
         .await
         .map_err(|e| e.to_string())?;

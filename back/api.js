@@ -26,6 +26,9 @@ import { uploadConfigToS3f } from "./s3f.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const YANDEX_INSTALLER_DIR = path.resolve(REPO_ROOT, "devices", "yandex", "installer");
+const DEFAULT_PUBLIC_URL = "https://station.pro-talk.ru";
+const DEFAULT_WIN_INSTALLER_URL =
+  "https://gitverse.ru/atiks/protalk-station-win-client/content/master/ProTalkStationSetup-windows-amd64.exe";
 const REALTIME_WS_URL = (process.env.PROTALK_REALTIME_WS_URL || "wss://live.pro-talk.ru/ws").trim();
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -75,8 +78,11 @@ function getPublicBaseUrl(req) {
   if (process.env.PROTALK_PUBLIC_URL) {
     return process.env.PROTALK_PUBLIC_URL.replace(/\/+$/, "");
   }
-  const proto = String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost:3001").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (!host) {
+    return DEFAULT_PUBLIC_URL;
+  }
+  const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
   return `${proto}://${host}`;
 }
 
@@ -424,15 +430,23 @@ export async function handleApiRequest(req, res) {
       return true;
     }
 
-    // 13. Скачивание скрипта-установщика ProTalk Station для Windows / macOS / Linux из /devices/yandex/installer
+    // 13. Скачивание установщика ProTalk Station для Windows (.exe) / macOS / Linux
     if (method === "GET" && pathname === "/api/installer/download") {
       const os = String(url.searchParams.get("os") || "windows").toLowerCase();
+      if (os === "windows") {
+        const winUrl = (process.env.PROTALK_WIN_INSTALLER_URL || DEFAULT_WIN_INSTALLER_URL).trim();
+        res.writeHead(302, {
+          Location: winUrl,
+          "Cache-Control": "no-store",
+        });
+        res.end();
+        return true;
+      }
       const fileMap = {
-        windows: { source: "install.ps1", downloadName: "protalk-station-yandex-install.ps1", mime: "text/plain; charset=utf-8" },
         macos: { source: "install.sh", downloadName: "protalk-station-yandex-install.sh", mime: "text/x-shellscript; charset=utf-8" },
         linux: { source: "install.sh", downloadName: "protalk-station-yandex-install.sh", mime: "text/x-shellscript; charset=utf-8" },
       };
-      const entry = fileMap[os] || fileMap.windows;
+      const entry = fileMap[os] || fileMap.linux;
       const resolved = path.resolve(YANDEX_INSTALLER_DIR, entry.source);
       if (!resolved.startsWith(YANDEX_INSTALLER_DIR + path.sep)) {
         sendJson(res, 400, { error: "Недопустимый путь к установщику" });

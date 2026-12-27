@@ -1,14 +1,20 @@
 <script>
-  import { detectClientOs, getInstallerDownloadUrl } from "../lib/api.js";
+  import {
+    detectClientOs,
+    getInstallerDownloadUrl,
+    SERVICE_PUBLIC_URL,
+    WINDOWS_INSTALLER_REPO_URL,
+  } from "../lib/api.js";
   import { t } from "../lib/i18n.js";
 
-  const PROTALK_LOGO = "https://account.pro-talk.ru/static/assets/ptalk_ng.png";
+  const HERO_SPEAKER_IMAGE =
+    "https://file.pro-talk.ru/s3f/GH4JESxDZwdDYUpiBEx3UAkoGlorC0RhVRE1BFhwBVIOL11eZERhUhV5CDRVHToF.png";
 
   let { locale, onOpenAuth, onNotify } = $props();
   let selectedOs = $state(detectClientOs());
 
   const osOptions = [
-    { id: "windows", key: "osWindows", ext: ".ps1" },
+    { id: "windows", key: "osWindows", ext: ".exe" },
     { id: "macos", key: "osMacos", ext: ".sh" },
     { id: "linux", key: "osLinux", ext: ".sh" },
   ];
@@ -18,14 +24,7 @@
     return t(locale, found.key);
   }
 
-  function downloadInstaller(osId) {
-    const url = getInstallerDownloadUrl(osId);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  function handleDownloadClick() {
     onNotify?.(t(locale, "toastInstallerDownloaded"));
   }
 </script>
@@ -41,25 +40,26 @@
         <button type="button" class="btn btn-primary" onclick={onOpenAuth}>
           {t(locale, "loginBtn")}
         </button>
-        <button type="button" class="btn" onclick={() => downloadInstaller(selectedOs)}>
+        <a
+          href={getInstallerDownloadUrl(selectedOs)}
+          download={selectedOs === "windows" ? "ProTalkStationSetup-windows-amd64.exe" : ""}
+          rel="noopener noreferrer"
+          class="btn"
+          onclick={handleDownloadClick}
+        >
           {t(locale, "downloadFor")} {osLabel(selectedOs)}
-        </button>
+        </a>
       </div>
     </div>
 
-    <div class="hero-visual" aria-hidden="true">
-      <div class="speaker-stage">
-        <div class="voice-ring outer"></div>
-        <div class="voice-ring mid"></div>
-        <div class="speaker-body">
-          <div class="speaker-top">
-            <img src={PROTALK_LOGO} alt="" width="44" height="44" />
-          </div>
-          <div class="speaker-wave">
-            <span></span><span></span><span></span><span></span><span></span>
-          </div>
-          <div class="speaker-protocol mono">wss://live.pro-talk.ru/ws</div>
-        </div>
+    <div class="hero-visual">
+      <div class="hero-media">
+        <img
+          src={HERO_SPEAKER_IMAGE}
+          alt={t(locale, "yandexName")}
+          class="hero-speaker-img"
+          decoding="async"
+        />
       </div>
     </div>
   </section>
@@ -106,9 +106,27 @@
         {/each}
       </div>
 
-      <button type="button" class="btn btn-primary" onclick={() => downloadInstaller(selectedOs)}>
-        {t(locale, "downloadScript")} ({osLabel(selectedOs)})
-      </button>
+      <div class="installer-actions">
+        <a
+          href={getInstallerDownloadUrl(selectedOs)}
+          download={selectedOs === "windows" ? "ProTalkStationSetup-windows-amd64.exe" : ""}
+          rel="noopener noreferrer"
+          class="btn btn-primary"
+          onclick={handleDownloadClick}
+        >
+          {t(locale, "downloadScript")} ({osLabel(selectedOs)})
+        </a>
+        {#if selectedOs === "windows"}
+          <a
+            href={WINDOWS_INSTALLER_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-ghost"
+          >
+            {t(locale, "installerRepoLink")} ↗
+          </a>
+        {/if}
+      </div>
     </article>
 
     <article class="panel">
@@ -129,7 +147,10 @@
 <footer class="footer">
   <div class="container footer-inner">
     <span>{t(locale, "footerNote")}</span>
-    <a href="https://pro-talk.ru" target="_blank" rel="noopener noreferrer">pro-talk.ru ↗</a>
+    <div class="footer-links">
+      <a href={SERVICE_PUBLIC_URL}>station.pro-talk.ru</a>
+      <a href="https://pro-talk.ru" target="_blank" rel="noopener noreferrer">pro-talk.ru ↗</a>
+    </div>
   </div>
 </footer>
 
@@ -142,7 +163,7 @@
     padding-top: 64px;
     padding-bottom: 56px;
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
     gap: 48px;
     align-items: center;
   }
@@ -171,91 +192,51 @@
   .hero-visual {
     display: flex;
     justify-content: center;
+    align-items: center;
   }
 
-  .speaker-stage {
+  .hero-media {
     position: relative;
-    width: 310px;
-    height: 310px;
-    display: grid;
-    place-items: center;
-  }
-
-  .voice-ring {
-    position: absolute;
-    border-radius: 50%;
-    border: 1px solid rgba(102, 126, 234, 0.32);
-    animation: pulse 4s ease-in-out infinite;
-  }
-
-  .voice-ring.outer {
-    inset: 4px;
-    border-color: rgba(118, 75, 162, 0.22);
-  }
-
-  .voice-ring.mid {
-    inset: 30px;
-    animation-delay: 0.9s;
-  }
-
-  .speaker-body {
-    position: relative;
-    width: 214px;
-    padding: 26px 20px 22px;
-    border-radius: 28px;
-    background: linear-gradient(180deg, #1d2030 0%, #131520 100%);
-    border: 1px solid var(--line-strong);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    width: min(420px, 100%);
     display: flex;
-    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .hero-media::before {
+    content: "";
+    position: absolute;
+    inset: 10% 8%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(102, 126, 234, 0.28) 0%, rgba(118, 75, 162, 0.12) 48%, transparent 72%);
+    filter: blur(28px);
+    pointer-events: none;
+  }
+
+  .hero-speaker-img {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: auto;
+    max-height: 420px;
+    object-fit: contain;
+    display: block;
+    border-radius: 24px;
+    filter: drop-shadow(0 24px 48px rgba(0, 0, 0, 0.55));
+  }
+
+  .installer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .footer-links {
+    display: flex;
     align-items: center;
     gap: 18px;
-  }
-
-  .speaker-top {
-    width: 78px;
-    height: 78px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, rgba(102, 126, 234, 0.35), rgba(118, 75, 162, 0.14));
-    border: 2px solid rgba(102, 126, 234, 0.65);
-    display: grid;
-    place-items: center;
-    box-shadow: 0 0 28px rgba(102, 126, 234, 0.38);
-  }
-
-  .speaker-top img {
-    width: 42px;
-    height: 42px;
-    object-fit: contain;
-  }
-
-  .speaker-wave {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-  }
-
-  .speaker-wave span {
-    width: 4px;
-    border-radius: 4px;
-    background: linear-gradient(180deg, var(--primary) 0%, var(--primary-end) 100%);
-    animation: eq 1.4s ease-in-out infinite;
-  }
-
-  .speaker-wave span:nth-child(1) { height: 10px; animation-delay: 0s; }
-  .speaker-wave span:nth-child(2) { height: 22px; animation-delay: 0.18s; }
-  .speaker-wave span:nth-child(3) { height: 28px; animation-delay: 0.36s; }
-  .speaker-wave span:nth-child(4) { height: 18px; animation-delay: 0.52s; }
-  .speaker-wave span:nth-child(5) { height: 12px; animation-delay: 0.7s; }
-
-  .speaker-protocol {
-    font-size: 11px;
-    color: var(--fg2);
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 5px 9px;
+    flex-wrap: wrap;
   }
 
   .section {
@@ -416,16 +397,6 @@
 
   .footer a:hover {
     color: var(--fg);
-  }
-
-  @keyframes pulse {
-    0%, 100% { transform: scale(0.97); opacity: 0.55; }
-    50% { transform: scale(1.03); opacity: 1; }
-  }
-
-  @keyframes eq {
-    0%, 100% { transform: scaleY(0.55); }
-    50% { transform: scaleY(1.1); }
   }
 
   @media (max-width: 900px) {

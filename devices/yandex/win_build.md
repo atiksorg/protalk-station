@@ -19,7 +19,7 @@
   ```
 - **Полностью тихая сборка без вопросов:**
   ```powershell
-  .\build-exe.bat -NonInteractive -Version 1.0.0 -Repo protalk/station
+  .\build-exe.bat -NonInteractive -Version dev -Repo newfpv/YaJarvis
   ```
 
 Готовый файл появится в `devices\yandex\build\setup\ProTalkStationSetup-windows-amd64.exe` (рядом сохранится `.sha256`).
@@ -67,8 +67,8 @@ npm run build:installer
 ### Шаг 2. Соберите `.exe` в Release-режиме
 
 ```powershell
-$env:JARVIS_VERSION = "1.0.0"
-$env:JARVIS_REPO = "protalk/station"
+$env:JARVIS_VERSION = "dev"
+$env:JARVIS_REPO = "newfpv/YaJarvis"
 
 cd jarvis
 cargo build --release -p jarvis-setup
@@ -161,8 +161,8 @@ rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf armv
 npm install
 npm run build:panel
 
-$env:VERSION = "1.0.0"
-$env:REPO = "protalk/station"
+$env:VERSION = "dev"
+$env:REPO = "newfpv/YaJarvis"
 .\build.ps1
 ```
 

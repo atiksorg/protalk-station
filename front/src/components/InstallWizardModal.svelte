@@ -152,13 +152,7 @@
     onNotify?.(t(locale, "toastConfigDownloaded"));
   }
 
-  function downloadInstaller() {
-    const link = document.createElement("a");
-    link.href = getInstallerDownloadUrl(selectedOs);
-    link.download = "";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  function notifyInstallerDownload() {
     onNotify?.(t(locale, "toastInstallerDownloaded"));
   }
 
@@ -309,9 +303,15 @@
                     {t(locale, item.key)}
                   </button>
                 {/each}
-                <button type="button" class="btn btn-sm" onclick={downloadInstaller}>
+                <a
+                  href={getInstallerDownloadUrl(selectedOs)}
+                  download={selectedOs === "windows" ? "ProTalkStationSetup-windows-amd64.exe" : ""}
+                  rel="noopener noreferrer"
+                  class="btn btn-sm"
+                  onclick={notifyInstallerDownload}
+                >
                   {t(locale, "downloadScript")}
-                </button>
+                </a>
               </div>
             </div>
 
