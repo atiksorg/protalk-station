@@ -2,7 +2,7 @@
 # Build release assets for Linux-based Stations. Desktop installers build natively.
 set -eu
 cd "$(dirname "$0")"
-: "${VERSION:=dev}" "${REPO:=newfpv/YaJarvis}" "${ZIG:=zig}"
+: "${VERSION:=dev}" "${REPO:=atiksorg/protalk-station}" "${ZIG:=zig}"
 VERSION=${VERSION#v}
 export JARVIS_VERSION="$VERSION" JARVIS_REPO="$REPO"
 if [ -z "${JARVIS_CATALOG_REF:-}" ] && [ "$(git branch --show-current 2>/dev/null || true)" = prebeta ]; then

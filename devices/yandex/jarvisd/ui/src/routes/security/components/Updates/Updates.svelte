@@ -17,7 +17,7 @@
     ["auto_community", "Плагины сообщества", "Плагины других авторов — из их репозиториев на GitHub"],
   ];
   let releasesUrl = $derived(
-    update?.repo ? `https://github.com/${update.repo}/releases` : "https://github.com/newfpv/YaJarvis/releases"
+    update?.repo ? `https://github.com/${update.repo}/releases` : "https://github.com/atiksorg/protalk-station/releases"
   );
   let releaseUrl = $derived(
     update?.repo && update?.latest ? `https://github.com/${update.repo}/releases/tag/v${update.latest}` : releasesUrl

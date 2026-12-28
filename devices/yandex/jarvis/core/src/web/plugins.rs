@@ -24,7 +24,7 @@ pub async fn list(State(app): State<App>) -> Json<Value> {
         "installed": app.plugins.list(), "composition_pending": app.data_dir.join(jarvis_station::PENDING).exists(),
         "modules": crate::plugins::compiled_modules(), "arch": arch(), "api": PLUGIN_API,
         "free_mb": free_mb(&app.data_dir), "categories": categories_json(), "warned": app.store.with(|s| s.plugins_warned),
-        "topic": TOPIC, "repo": crate::DEFAULT_REPO, "boot_id": boot_id(),
+        "topic": TOPIC, "repo": crate::DEFAULT_REPO, "plugins_owner": crate::OFFICIAL_PLUGINS_OWNER, "boot_id": boot_id(),
     }))
 }
 

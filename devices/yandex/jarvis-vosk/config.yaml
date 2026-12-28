@@ -2,7 +2,7 @@ name: Jarvis Vosk
 version: "1.0.0"
 slug: jarvis_vosk
 description: Быстрые фразы для YaJarvis — локальное распознавание фраз-активаторов (Vosk, русский)
-url: https://github.com/newfpv/YaJarvis/tree/main/jarvis-vosk
+url: https://github.com/atiksorg/protalk-station/tree/main/devices/yandex/jarvis-vosk
 arch:
   - aarch64
   - amd64

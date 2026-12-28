@@ -29,6 +29,7 @@ const YANDEX_INSTALLER_DIR = path.resolve(REPO_ROOT, "devices", "yandex", "insta
 const DEFAULT_PUBLIC_URL = "https://station.pro-talk.ru";
 const DEFAULT_WIN_INSTALLER_URL =
   "https://gitverse.ru/atiks/protalk-station-win-client/content/master/ProTalkStationSetup-windows-amd64.exe";
+const DEFAULT_FIRMWARE_REPO = "atiksorg/protalk-station";
 const REALTIME_WS_URL = (process.env.PROTALK_REALTIME_WS_URL || "wss://live.pro-talk.ru/ws").trim();
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -452,7 +453,12 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 400, { error: "Недопустимый путь к установщику" });
         return true;
       }
-      const scriptContent = await fs.readFile(resolved, "utf8");
+      const rawRepo = (process.env.PROTALK_FIRMWARE_REPO || DEFAULT_FIRMWARE_REPO).trim();
+      const firmwareRepo = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(rawRepo)
+        ? rawRepo
+        : DEFAULT_FIRMWARE_REPO;
+      const rawScript = await fs.readFile(resolved, "utf8");
+      const scriptContent = rawScript.replaceAll("__REPO__", firmwareRepo).replaceAll("\r\n", "\n");
       res.writeHead(200, {
         "Content-Type": entry.mime,
         "Content-Disposition": `attachment; filename="${entry.downloadName}"`,

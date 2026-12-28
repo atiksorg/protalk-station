@@ -841,11 +841,11 @@ mod tests {
 
         let app = Router::new()
             .route(
-                "/newfpv/YaJarvis/releases/latest/download/rust-builds.json",
+                "/atiksorg/protalk-station/releases/latest/download/rust-builds.json",
                 get(move || async move { manifest }),
             )
             .route(
-                "/newfpv/YaJarvis/releases/download/v0.10.27/SHA256SUMS",
+                "/atiksorg/protalk-station/releases/download/v0.10.27/SHA256SUMS",
                 get(move || async move { sums }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -856,7 +856,7 @@ mod tests {
 
         let c = candidate_direct_from(
             &format!("http://{addr}"),
-            "newfpv/YaJarvis",
+            "atiksorg/protalk-station",
             &[],
             Some("arm64"),
         )
@@ -866,33 +866,33 @@ mod tests {
         assert_eq!(c.digest, hex_core);
         assert_eq!(
             c.url,
-            format!("http://{addr}/newfpv/YaJarvis/releases/download/v0.10.27/{asset}")
+            format!("http://{addr}/atiksorg/protalk-station/releases/download/v0.10.27/{asset}")
         );
         assert_eq!(
             c.tap,
             Some((
-                format!("http://{addr}/newfpv/YaJarvis/releases/download/v0.10.27/vqe_tap-arm64.so"),
+                format!("http://{addr}/atiksorg/protalk-station/releases/download/v0.10.27/vqe_tap-arm64.so"),
                 hex_tap
             ))
         );
         assert_eq!(
             c.vqe,
             Some((
-                format!("http://{addr}/newfpv/YaJarvis/releases/download/v0.10.27/jarvis-vqe-arm64"),
+                format!("http://{addr}/atiksorg/protalk-station/releases/download/v0.10.27/jarvis-vqe-arm64"),
                 hex_vqe
             ))
         );
         assert_eq!(
             c.bio,
             Some((
-                format!("http://{addr}/newfpv/YaJarvis/releases/download/v0.10.27/jarvis-bio-arm64"),
+                format!("http://{addr}/atiksorg/protalk-station/releases/download/v0.10.27/jarvis-bio-arm64"),
                 hex_bio
             ))
         );
         assert_eq!(
             c.jarvisd_sh,
             Some((
-                format!("http://{addr}/newfpv/YaJarvis/releases/download/v0.10.27/jarvisd.sh"),
+                format!("http://{addr}/atiksorg/protalk-station/releases/download/v0.10.27/jarvisd.sh"),
                 hex_sh
             ))
         );

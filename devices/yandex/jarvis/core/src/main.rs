@@ -87,8 +87,36 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 pub const DEFAULT_REPO: &str = match option_env!("JARVIS_REPO") {
-    Some(r) => r,
-    None => "newfpv/YaJarvis",
+    Some(r) => {
+        if r.is_empty() {
+            "atiksorg/protalk-station"
+        } else {
+            r
+        }
+    }
+    None => "atiksorg/protalk-station",
+};
+
+pub const OFFICIAL_PLUGINS_OWNER: &str = match option_env!("JARVIS_PLUGINS_OWNER") {
+    Some(owner) => {
+        if owner.is_empty() {
+            "newfpv"
+        } else {
+            owner
+        }
+    }
+    None => "newfpv",
+};
+
+pub const CATALOG_SUBPATH: &str = match option_env!("JARVIS_CATALOG_SUBPATH") {
+    Some(subpath) => {
+        if subpath.is_empty() {
+            "devices/yandex/plugins"
+        } else {
+            subpath
+        }
+    }
+    None => "devices/yandex/plugins",
 };
 
 pub fn version() -> &'static str {

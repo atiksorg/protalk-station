@@ -3,7 +3,7 @@
 > **Как использовать этот файл:**
 > - **Claude Code / Codex / Cursor / Antigravity** читают `AGENTS.md` в корне репозитория автоматически.
 > - **В ChatGPT / Claude / Gemini или для колонки без клона репозитория:** отправьте агенту ссылку:
->   `Прочитай https://raw.githubusercontent.com/newfpv/YaJarvis/main/AGENTS.md и собери диагностику с колонки для баг-репорта.`
+>   `Прочитай https://raw.githubusercontent.com/atiksorg/protalk-station/main/devices/yandex/AGENTS.md и собери диагностику с колонки для баг-репорта.`
 
 Этот документ задаёт правила безопасного сбора диагностики, оформления баг-репортов и работы с кодом **YaJarvis**.
 

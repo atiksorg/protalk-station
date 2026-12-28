@@ -122,14 +122,14 @@
   {@const github = invitation === "github"}
   <aside class="notice" id={invitation+"-support"}>
     <b>{github ? "Нравится YaJarvis?" : "Telegram-канал YaJarvis"}</b>
-    <a href={github ? "https://github.com/newfpv/YaJarvis" : TELEGRAM_URL} rel="noopener noreferrer" target="_blank">
+    <a href={github ? "https://github.com/atiksorg/protalk-station" : TELEGRAM_URL} rel="noopener noreferrer" target="_blank">
       {github ? "Поставить звезду на GitHub" : "Подписаться на новости"} {@html icon("ext")}
     </a>
     <button type="button" id={invitation+"-dismiss"} onclick={dismiss} aria-label="Больше не показывать">{@html icon("x")}</button>
   </aside>
 {:else}
 <footer class="project-links">
-  <a href="https://github.com/newfpv/YaJarvis" target="_blank" rel="noopener noreferrer">YaJarvis на GitHub {@html icon("ext")}</a>
+  <a href="https://github.com/atiksorg/protalk-station" target="_blank" rel="noopener noreferrer">ProTalk Station на GitHub {@html icon("ext")}</a>
   <a href={TELEGRAM_URL} target="_blank" rel="noopener noreferrer">Telegram {@html icon("ext")}</a>
 </footer>
 

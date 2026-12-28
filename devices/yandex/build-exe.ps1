@@ -13,7 +13,7 @@
     Interactive build with smart defaults (press Enter to accept defaults).
 
 .EXAMPLE
-    .\build-exe.ps1 -NonInteractive -Version dev -Repo newfpv/YaJarvis
+    .\build-exe.ps1 -NonInteractive -Version dev -Repo atiksorg/protalk-station
     Unattended build with no prompts.
 #>
 
@@ -454,7 +454,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $workspaceDir 'Cargo.toml') -PathTyp
 
 # 1. Build parameters
 $defaultVersion = if ($env:JARVIS_VERSION) { $env:JARVIS_VERSION } else { 'dev' }
-$defaultRepo = if ($env:JARVIS_REPO) { $env:JARVIS_REPO } else { 'newfpv/YaJarvis' }
+$defaultRepo = if ($env:JARVIS_REPO) { $env:JARVIS_REPO } else { 'atiksorg/protalk-station' }
 $defaultAssetsUrl = if ($env:JARVIS_SETUP_ASSETS) { $env:JARVIS_SETUP_ASSETS } else { '' }
 
 if (-not $NonInteractive) {

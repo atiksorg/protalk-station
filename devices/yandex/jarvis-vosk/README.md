@@ -16,7 +16,7 @@
 ## Docker (HA в контейнере, NAS, мини-ПК)
 
 ```sh
-docker build -t jarvis-vosk https://github.com/newfpv/YaJarvis.git#main:jarvis-vosk
+docker build -t jarvis-vosk https://github.com/atiksorg/protalk-station.git#main:devices/yandex/jarvis-vosk
 docker run -d --name jarvis-vosk --restart unless-stopped -p 2700:2700 jarvis-vosk
 ```
 

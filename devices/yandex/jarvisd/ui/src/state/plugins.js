@@ -86,7 +86,7 @@ const sameRepo = (a, b) => !!repoKey(a) && repoKey(a) === repoKey(b);
 
 // For official packages repo is the installer catalog, source is the plugin's own repository.
 export function plSourceUrl(x) {
-  const owner = plRepo().split("/")[0];
+  const owner = PL.data?.plugins_owner || "newfpv";
   const sources = x.official
     ? [x.source, x.id && owner + "/yajarvis-plugin-" + x.id]
     : [x.inst?.source, x.repo, x.source, x.url, x.inst?.homepage];
@@ -138,7 +138,7 @@ export function plDescription(p, catalog = plCatItem(p)) {
   return values.find((value) => value && !/\?{3,}/.test(value)) || "";
 }
 export function plOfficial(id) { return plOfficialItems().find((c) => c.id === id); }
-export const plRepo = () => PL.data?.repo || S.repo || "newfpv/YaJarvis";
+export const plRepo = () => PL.data?.repo || S.repo || "atiksorg/protalk-station";
 
 // plItems — всё, что можно показать: каталог плюс установленное, чего в каталоге нет (из файла, снятое с каталога).
 function communityCatalog() {

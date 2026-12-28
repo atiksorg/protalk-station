@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const repo = process.env.REPO || "newfpv/YaJarvis";
+const repo = process.env.REPO || "atiksorg/protalk-station";
 const out = process.argv[2] || "stats-out";
 const headers = { Accept: "application/vnd.github+json", "User-Agent": "yajarvis-stats" };
 if (process.env.GH_TOKEN) headers.Authorization = "Bearer " + process.env.GH_TOKEN;
@@ -58,7 +58,7 @@ if (process.env.STATS_INPUT) {
   // Боты-зеркала скачивают каждый файл каждого релиза — даже установщики для macOS, которыми никто не
   // пользуется. Поэтому в каждом релизе вычитаем минимум по установщикам: это и есть проход бота.
   for (const r of releases) {
-    const counts = (r.assets || []).filter((a) => /^JarvisSetup-/.test(a.name)).map((a) => a.download_count);
+    const counts = (r.assets || []).filter((a) => /^(?:ProTalkStationSetup|JarvisSetup)-/.test(a.name)).map((a) => a.download_count);
     if (counts.length) setups += counts.reduce((s, n) => s + n, 0) - Math.min(...counts) * counts.length;
   }
   latest = releases.filter((r) => !r.prerelease && !r.draft && /^v\d/.test(r.tag_name)).map((r) => r.tag_name.slice(1)).sort(cmpVer)[0] || "";

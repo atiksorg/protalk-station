@@ -19,7 +19,7 @@
   ```
 - **Полностью тихая сборка без вопросов:**
   ```powershell
-  .\build-exe.bat -NonInteractive -Version dev -Repo newfpv/YaJarvis
+  .\build-exe.bat -NonInteractive -Version dev -Repo atiksorg/protalk-station
   ```
 
 Готовый файл появится в `devices\yandex\build\setup\ProTalkStationSetup-windows-amd64.exe` (рядом сохранится `.sha256`).
@@ -68,7 +68,7 @@ npm run build:installer
 
 ```powershell
 $env:JARVIS_VERSION = "dev"
-$env:JARVIS_REPO = "newfpv/YaJarvis"
+$env:JARVIS_REPO = "atiksorg/protalk-station"
 
 cd jarvis
 cargo build --release -p jarvis-setup
@@ -162,7 +162,7 @@ npm install
 npm run build:panel
 
 $env:VERSION = "dev"
-$env:REPO = "newfpv/YaJarvis"
+$env:REPO = "atiksorg/protalk-station"
 .\build.ps1
 ```
 

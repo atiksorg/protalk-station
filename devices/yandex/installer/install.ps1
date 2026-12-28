@@ -5,13 +5,13 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repo = if ($env:JARVIS_REPO) { $env:JARVIS_REPO } else { '__REPO__' }
 if (-not [Environment]::Is64BitOperatingSystem) { Write-Error 'Jarvis installer needs 64-bit Windows'; return }
-$name = 'JarvisSetup-windows-amd64.exe'
+$name = 'ProTalkStationSetup-windows-amd64.exe'
 $base = "https://github.com/$repo/releases/latest/download"
-$dir = Join-Path $env:TEMP ('JarvisSetup-' + [Guid]::NewGuid().ToString('N'))
+$dir = Join-Path $env:TEMP ('ProTalkStationSetup-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $exe = Join-Path $dir $name
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Write-Host "Downloading Jarvis installer from $repo ..."
+Write-Host "Downloading ProTalk Station installer from $repo ..."
 Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $exe
 $sumsFile = Join-Path $dir 'SHA256SUMS'
 Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sumsFile

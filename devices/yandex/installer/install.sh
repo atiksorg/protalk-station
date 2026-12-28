@@ -15,11 +15,11 @@ x86_64 | amd64) arch=amd64 ;;
 aarch64 | arm64) arch=arm64 ;;
 *) echo "Процессор не поддерживается: $(uname -m)" >&2; exit 1 ;;
 esac
-name="JarvisSetup-$os-$arch"
+name="ProTalkStationSetup-$os-$arch"
 base="https://github.com/$REPO/releases/latest/download"
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT INT TERM
-echo "Скачиваю установщик Джарвиса ($os/$arch)…"
+echo "Скачиваю установщик ProTalk Station ($os/$arch) из $REPO…"
 if command -v curl >/dev/null 2>&1; then
     curl -fL --progress-bar -o "$dir/$name" "$base/$name"
     curl -fsSL -o "$dir/SHA256SUMS" "$base/SHA256SUMS"

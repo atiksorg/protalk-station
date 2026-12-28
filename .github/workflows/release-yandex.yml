@@ -1,0 +1,246 @@
+name: Release Yandex Station Firmware & Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (leave empty to read from devices/yandex/jarvis/Cargo.toml)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-yandex-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      repo: ${{ steps.meta.outputs.repo }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+            prerelease="false"
+            if [[ "$version" == *-* ]]; then
+              prerelease="true"
+            fi
+          else
+            raw="${{ inputs.version }}"
+            if [[ -z "$raw" ]]; then
+              raw="$(sed -n 's/^version = "\([^"]*\)"/\1/p' devices/yandex/jarvis/Cargo.toml | head -n 1)"
+            fi
+            version="${raw#v}"
+            if [[ -z "$version" ]]; then
+              echo "Could not determine release version" >&2
+              exit 1
+            fi
+            tag="v${version}"
+            prerelease="${{ inputs.prerelease }}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "repo=${GITHUB_REPOSITORY}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+
+  firmware:
+    needs: prepare
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: devices/yandex
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install build system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build zip clang libclang-dev python3
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf,armv7-unknown-linux-gnueabihf
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: devices/yandex/jarvis -> target
+          key: firmware
+
+      - name: Install UI dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build Yandex Station firmware packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ needs.prepare.outputs.repo }}
+        run: ./build.sh
+
+      - name: Remove partial SHA256SUMS (recomputed with desktop installers)
+        run: rm -f build/release/SHA256SUMS
+
+      - name: Upload firmware release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-release
+          path: devices/yandex/build/release/*
+          if-no-files-found: error
+
+  setup-desktop:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-amd64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: jarvis-setup.exe
+            asset: ProTalkStationSetup-windows-amd64.exe
+          - id: darwin-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bin: jarvis-setup
+            asset: ProTalkStationSetup-darwin-arm64
+          - id: darwin-amd64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            bin: jarvis-setup
+            asset: ProTalkStationSetup-darwin-amd64
+          - id: linux-amd64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: jarvis-setup
+            asset: ProTalkStationSetup-linux-amd64
+          - id: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: jarvis-setup
+            asset: ProTalkStationSetup-linux-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: devices/yandex/jarvis -> target
+          key: setup-${{ matrix.id }}
+
+      - name: Build installer web UI
+        working-directory: devices/yandex
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          npm run build:installer
+
+      - name: Build desktop installer (${{ matrix.id }})
+        working-directory: devices/yandex/jarvis
+        shell: bash
+        env:
+          JARVIS_VERSION: ${{ needs.prepare.outputs.version }}
+          JARVIS_REPO: ${{ needs.prepare.outputs.repo }}
+          JARVIS_SETUP_UI: ${{ github.workspace }}/devices/yandex/build/ui/installer
+        run: |
+          cargo build --release --target "${{ matrix.target }}" -p jarvis-setup
+          mkdir -p ../build/setup
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "../build/setup/${{ matrix.asset }}"
+
+      - name: Upload desktop installer asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-${{ matrix.id }}
+          path: devices/yandex/build/setup/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, firmware, setup-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release assets
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS
+        working-directory: release-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f SHA256SUMS
+          LC_ALL=C find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ needs.prepare.outputs.repo }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+          else
+            args=(release create "$TAG" release-assets/* --repo "$REPO" --title "ProTalk Station ${TAG}" --generate-notes)
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi

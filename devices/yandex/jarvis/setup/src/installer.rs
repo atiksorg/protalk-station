@@ -33,12 +33,12 @@ include!(concat!(env!("OUT_DIR"), "/ui_files.rs"));
 const REPO: &str = match option_env!("JARVIS_REPO") {
     Some(s) => {
         if s.is_empty() {
-            "newfpv/YaJarvis"
+            "atiksorg/protalk-station"
         } else {
             s
         }
     }
-    None => "newfpv/YaJarvis",
+    None => "atiksorg/protalk-station",
 };
 const VERSION: &str = match option_env!("JARVIS_VERSION") {
     Some(s) => {

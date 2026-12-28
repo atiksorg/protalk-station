@@ -17,16 +17,16 @@ pub fn official_url(path: &str) -> String {
 }
 
 fn official_url_at(reference: &str, path: &str) -> String {
+    let subpath = crate::CATALOG_SUBPATH.trim_matches('/');
     format!(
-        "https://raw.githubusercontent.com/{}/{reference}/plugins/{path}",
+        "https://raw.githubusercontent.com/{}/{reference}/{subpath}/{path}",
         crate::DEFAULT_REPO
     )
 }
 
-/// Каждый официальный плагин — свой репозиторий у владельца ядра: `newfpv/yajarvis-plugin-<id>`.
+/// Каждый официальный плагин — свой репозиторий у владельца официальных плагинов (`newfpv/yajarvis-plugin-<id>`).
 pub fn official_source(id: &str) -> String {
-    let owner = crate::DEFAULT_REPO.split('/').next().unwrap_or("newfpv");
-    format!("{owner}/yajarvis-plugin-{id}")
+    format!("{}/yajarvis-plugin-{id}", crate::OFFICIAL_PLUGINS_OWNER)
 }
 
 pub fn github_api() -> String {
@@ -224,7 +224,7 @@ async fn fetch_official() -> Result<Vec<Value>, String> {
 pub const OFFICIAL_TOPIC: &str = "yajarvis-official-plugin";
 
 async fn official_repos(api_base: &str) -> Result<Value, String> {
-    let owner = crate::DEFAULT_REPO.split('/').next().unwrap_or("newfpv");
+    let owner = crate::OFFICIAL_PLUGINS_OWNER;
     crate::net::get_json(&format!(
         "{}/search/repositories?per_page=100&q=topic%3A{OFFICIAL_TOPIC}+user%3A{owner}",
         api_base.trim_end_matches('/')
@@ -554,8 +554,11 @@ mod tests {
 
     #[test]
     fn official_url_defaults_to_main_and_skips_embedded_voice_engines() {
-        if option_env!("JARVIS_CATALOG_REF").is_none() {
-            assert!(official_url("index.json").ends_with("/main/plugins/index.json"));
+        if option_env!("JARVIS_CATALOG_REF").is_none() && option_env!("JARVIS_CATALOG_SUBPATH").is_none() {
+            assert_eq!(
+                official_url("index.json"),
+                format!("https://raw.githubusercontent.com/{}/main/devices/yandex/plugins/index.json", crate::DEFAULT_REPO)
+            );
         }
         let mixed = json!({"plugins": [
             {"id": "chatgpt", "kind": "rust", "name": "ChatGPT"},
