@@ -184,6 +184,9 @@
     ready = available;
     hasOptions = optionsExist;
     if (!available) return;
+    if (nextEngine === "protalk") {
+      return;
+    }
     if (nextEngine === "classic" || nextEngine === "eleven_realtime") {
       choose(ttsSelections.get(provider) || "", false);
     }
@@ -530,7 +533,9 @@
 <section class="sec" id="profile-voice">
   <div class="sec-h">
     <h2>Голос</h2>
-    {#if engine === "chatgpt"}
+    {#if engine === "protalk"}
+      <p>Голос и провайдер синтеза настраиваются в карточке бота ProTalk.</p>
+    {:else if engine === "chatgpt"}
       <p>Первую пробу колонка запрашивает у GPT-Live в рамках лимитов подписки. Повторно она воспроизводит сохранённый образец.</p>
     {:else if gemini}
       <p>Послушайте голос на колонке. Пробу выбранного голоса колонка сохраняет для повторного воспроизведения.</p>
@@ -539,6 +544,7 @@
     {/if}
   </div>
   <div class="sec-b">
+    {#if engine !== "protalk"}
     <div id="voices" class="vgroups">
       {#if !ready}
         <p class="note">{hasOptions ? "Выберите движок в разделе «Мозг»." : "Голос появится после настройки плагина."}</p>
@@ -588,6 +594,7 @@
         {/if}
       {/if}
     </div>
+    {/if}
     {#if ready && gemini}
       <div class="f">
         <label for="p-voice-fallback">Голос на Gemini 3.x и 2.5 {@html tip("Когда у Gemini 4 Live кончится лимит, Джарвис перейдёт на следующую отмеченную модель и будет говорить этим голосом. Русские голоса там не работают.")}</label>
@@ -611,7 +618,7 @@
         </span>
       </div>
     {/if}
-    {#if profileId && ready && !noneTts && wake}
+    {#if profileId && ready && !noneTts && engine !== "protalk" && wake}
       {@const missingWake = Math.max(0, (wake.total || 12) - (wake.ready || 0))}
       <div class="f">
         <span class="lbl">Быстрый отклик {@html tip("Сразу после «Джарвис» колонка говорит «слушаю», «угу» или другую короткую фразу этим голосом, пока подключается движок. Фразы генерируются один раз и лежат на колонке.")}</span>

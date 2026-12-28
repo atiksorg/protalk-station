@@ -29,6 +29,7 @@ export async function reload(signal) {
   state.chatgpt_voice_groups ||= [];
   state.grok_voice_groups ||= [];
   state.chatgpt ||= {};
+  state.protalk ||= {};
   state.sys ||= {};
   S = state;
   speaker.set(state);
@@ -151,15 +152,16 @@ export function readOrb() {
 // ---------------------------------------------------------------- сайдбар
 export const avatar = (p, big = false) => `<span class="av c${p.color || 1}${big ? " big" : ""}">${esc((p.name || "?").trim()[0] || "?")}</span>`;
 export const voiceName = (id) => (S.live_voices.find((v) => v.id === id)?.name) || id || "cedar";
-const BUILTIN_VOICE = ["chatgpt", "openai", "gemini", "grok", "elevenlabs"];
+const BUILTIN_VOICE = ["chatgpt", "openai", "gemini", "grok", "elevenlabs", "protalk"];
 export const voicePlugin = (engine) => ({ live: "openai", eleven_realtime: "elevenlabs" })[engine] || engine;
 export const voiceEnabled = (engine) => {
   if (!engine) return false;
+  if (engine === "protalk") return true;
   const id = voicePlugin(engine);
   const builtin = S.plugins?.builtin || BUILTIN_VOICE;
   return builtin.includes(id) || !!S.plugins?.enabled?.includes(id);
 };
-export const isClassicProfile = (p) => !!p && p.engine !== "eleven_realtime" && (p.mode === "classic" || p.engine === "elevenlabs" || p.engine === "classic");
+export const isClassicProfile = (p) => !!p && p.engine !== "eleven_realtime" && p.engine !== "protalk" && (p.mode === "classic" || p.engine === "elevenlabs" || p.engine === "classic");
 export const sttReady = (id) => ["openai", "elevenlabs", "gemini"].includes(id) ? voiceEnabled(id) : (S.stt_plugins || []).some((x) => x.id === id);
 export const ttsReady = (id) => id === "none" ? true : ["openai", "elevenlabs", "gemini"].includes(id) ? voiceEnabled(id) : (S.tts_plugins || []).some((x) => x.id === id);
 export const classicEnabled = () =>
@@ -177,20 +179,24 @@ export const engineName = (p) => {
   if (!voiceEnabled(p.engine)) return "Голосовой плагин выключен";
   const realtime = (S.realtime_plugins || []).find(({ id }) => id === p.engine);
   if (realtime) return realtime.name;
-  return ({ openai: "GPT-Live", live: "GPT-Live", gemini: "Gemini Live", chatgpt: "GPT-Live по подписке", grok: "Grok Voice", elevenlabs: "ElevenLabs", eleven_realtime: "ElevenLabs Live" })[p.engine] || "Голосовой плагин";
+  return ({ openai: "GPT-Live", live: "GPT-Live", gemini: "Gemini Live", chatgpt: "GPT-Live по подписке", grok: "Grok Voice", elevenlabs: "ElevenLabs", eleven_realtime: "ElevenLabs Live", protalk: "ProTalk Realtime" })[p.engine] || "Голосовой плагин";
 };
 
 export function readSidebar(state) {
   const profiles = state.profiles.map((p) => {
     const classic = isClassicProfile(p);
     const tts = p.tts_engine || (p.engine === "openai" ? "openai" : "elevenlabs");
-    const showVoice = classic ? ["openai", "gemini"].includes(tts) && ttsReady(tts) : voiceEnabled(p.engine);
+    const showVoice = classic ? ["openai", "gemini"].includes(tts) && ttsReady(tts) : p.engine !== "protalk" && voiceEnabled(p.engine);
     const sideVoice = showVoice && p.voice ? voiceName(p.voice) : "";
     const wakes = profileWakeWords(p).map((w) => wakeWordPhrase(w, state)).filter(Boolean);
     const parts = [];
     if (wakes.length) parts.push(wakes.map((w) => `«${w}»`).join(", "));
     parts.push(engineName(p));
-    if (sideVoice) parts.push(sideVoice);
+    if (p.engine === "protalk" && (p.protalk_bot_id || state.protalk?.bot_id)) {
+      parts.push(`#${p.protalk_bot_id || state.protalk.bot_id}`);
+    } else if (sideVoice) {
+      parts.push(sideVoice);
+    }
     return {
       id: p.id, name: p.name, initial: (p.name || "?").trim()[0] || "?", color: p.color || 1,
       detail: parts.join(" · "), active: p.id === state.active,

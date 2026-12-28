@@ -41,6 +41,11 @@ export function createProfile(base, state) {
     profile.backend_model = profile.llm_model || state.backend_models[0] || "";
   }
   if (!state.prompts.some(({ id }) => id === profile.prompt)) profile.prompt = state.prompts[0]?.id || "";
+  profile.protalk_bot_id ||= "";
+  profile.protalk_bot_token = "";
+  profile.protalk_ws_url ||= "";
+  profile.protalk_token_set = Boolean(profile.protalk_token_set);
+  profile.protalk_bot_token_mask ||= "";
   return profile;
 }
 
@@ -63,6 +68,11 @@ export function profilePayload(profile, models) {
   if (!usesGemini || !profile.gemini_agent) delete payload.gemini_agent_id;
   else payload.gemini_agent_id = (profile.gemini_agent_id || "").trim();
   delete payload.gemini_agent;
+  delete payload.protalk_token_set;
+  delete payload.protalk_bot_token_mask;
+  payload.protalk_bot_id = (profile.protalk_bot_id || "").trim();
+  payload.protalk_bot_token = profile.protalk_bot_token === "__clear__" ? "__clear__" : (profile.protalk_bot_token || "").trim();
+  payload.protalk_ws_url = (profile.protalk_ws_url || "").trim();
   if (profile.engine === "classic") {
     payload.mode = "classic";
     payload.stt_model = models.stt;
@@ -80,9 +90,9 @@ export function profilePayload(profile, models) {
     else if (profile.tts_engine !== "elevenlabs") payload.voice = profile.tts_voice;
   } else {
     payload.mode = "live";
-    // Модель OpenAI нужна только движкам, которые ходят в OpenAI. Gemini и Grok берут свою (#81).
-    payload.llm_model = payload.backend_model = ["gemini", "grok"].includes(profile.engine) ? "" : models.backend;
-    payload.llm_engine = payload.llm_plugin = profile.llm_plugin || "";
+    // Модель OpenAI нужна только движкам, которые ходят в OpenAI. Gemini, Grok и ProTalk берут свою (#81).
+    payload.llm_model = payload.backend_model = ["gemini", "grok", "protalk"].includes(profile.engine) ? "" : models.backend;
+    payload.llm_engine = payload.llm_plugin = profile.engine === "protalk" ? "" : (profile.llm_plugin || "");
     payload.live_model = models.live;
     payload.gemini_models = profile.engine === "gemini" ? (models.geminiModels || []) : [];
   }

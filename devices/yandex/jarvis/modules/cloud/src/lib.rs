@@ -5,6 +5,115 @@ use base64::{Engine,engine::general_purpose::STANDARD};
 pub type Socket=tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
 pub use tokio_tungstenite::tungstenite::Message;
 
+/// Открывает произвольный клиентский WebSocket (`ws://` или `wss://`) поверх `reqwest` + TLS/SOCKS5
+/// с проверкой `Sec-WebSocket-Accept`, одним автоповтором при сетевом сбое и вырезанием секрета из ошибок.
+pub async fn connect_websocket(
+    url: &str,
+    network: &Value,
+    secret_to_redact: &str,
+) -> Result<Socket, String> {
+    use tokio_tungstenite::tungstenite::{
+        handshake::{client::generate_key, derive_accept_key},
+        protocol::{Role, WebSocketConfig},
+    };
+    if let Some(error) = network["error"].as_str() {
+        return Err(error.into());
+    }
+    if !network.is_object() {
+        return Err("Хост не предоставил сетевой маршрут".into());
+    }
+    let mut http_url = reqwest::Url::parse(url).map_err(|_| "Некорректный WebSocket URL".to_string())?;
+    match http_url.scheme() {
+        "wss" => {
+            let _ = http_url.set_scheme("https");
+        }
+        "ws" => {
+            let _ = http_url.set_scheme("http");
+        }
+        "https" | "http" => {}
+        _ => return Err("Поддерживаются только адреса ws:// и wss://".into()),
+    }
+    let via_vpn = network["socks"].as_str().is_some();
+    let build_ws = |client: reqwest::Client| {
+        let nonce = generate_key();
+        let expected = derive_accept_key(nonce.as_bytes());
+        let request = client
+            .get(http_url.clone())
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", nonce);
+        async move { (expected, request.send().await) }
+    };
+    let client = build_client(network, true)?;
+    let (mut expected, first_res) = build_ws(client).await;
+    let response = match first_res {
+        Ok(resp) => resp,
+        Err(err) => {
+            let route_tag = if via_vpn { "vpn" } else { "direct" };
+            eprintln!(
+                "ws: сетевой сбой WebSocket (route={route_tag}): {}",
+                net_error_chain(&err, secret_to_redact)
+            );
+            if should_retry_transport(&err) {
+                let fresh = build_client(network, true)?;
+                let (exp2, retry_res) = build_ws(fresh).await;
+                expected = exp2;
+                match retry_res {
+                    Ok(resp) => resp,
+                    Err(err2) => {
+                        eprintln!(
+                            "ws: повтор WebSocket не удался (route={route_tag}): {}",
+                            net_error_chain(&err2, secret_to_redact)
+                        );
+                        return Err(classify_net_error_with_route(
+                            "Не подключиться к серверу Realtime Voice",
+                            &err2,
+                            via_vpn,
+                        ));
+                    }
+                }
+            } else {
+                return Err(classify_net_error_with_route(
+                    "Не подключиться к серверу Realtime Voice",
+                    &err,
+                    via_vpn,
+                ));
+            }
+        }
+    };
+    if response.status() != 101
+        || response
+            .headers()
+            .get("Sec-WebSocket-Accept")
+            .and_then(|h| h.to_str().ok())
+            != Some(expected.as_str())
+        || response.headers().contains_key("Sec-WebSocket-Extensions")
+        || response.headers().contains_key("Sec-WebSocket-Protocol")
+    {
+        let status = response.status();
+        let retry_after = header_retry_after(response.headers());
+        let mut response = response;
+        let bytes = read_body(&mut response, 16 * 1024).await.unwrap_or_default();
+        let detail = format_http_error_detail(secret_to_redact, retry_after, &bytes);
+        return Err(if detail.is_empty() {
+            format!("Realtime WebSocket отклонён (HTTP {})", status.as_u16())
+        } else {
+            format!("Realtime WebSocket отклонён (HTTP {}) {detail}", status.as_u16())
+        });
+    }
+    let upgraded = response
+        .upgrade()
+        .await
+        .map_err(|_| "Обрыв голосового соединения".to_string())?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(4 * 1024 * 1024))
+        .max_frame_size(Some(4 * 1024 * 1024))
+        .write_buffer_size(16 * 1024)
+        .max_write_buffer_size(256 * 1024);
+    Ok(tokio_tungstenite::WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(config)).await)
+}
+
 pub struct Provider {
     id:&'static str,
     base:reqwest::Url,

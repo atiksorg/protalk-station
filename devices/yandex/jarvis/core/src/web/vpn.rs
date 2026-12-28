@@ -80,6 +80,34 @@ fn select_probes(s: &Settings, youtube_available: bool) -> Vec<Probe> {
             header: Some(("xi-api-key", s.elevenlabs_key.clone())),
         });
     }
+    let protalk_active = (!s.protalk_bot_id.trim().is_empty() && !s.protalk_bot_token.trim().is_empty())
+        || s.profiles.iter().any(|p| p.engine == "protalk");
+    if protalk_active {
+        let base = if s.protalk_ws_url.trim().is_empty() {
+            crate::protalk_realtime::DEFAULT_PROTALK_WS_BASE
+        } else {
+            s.protalk_ws_url.trim()
+        };
+        let health_url = reqwest::Url::parse(base)
+            .ok()
+            .and_then(|mut u| {
+                match u.scheme() {
+                    "wss" => { let _ = u.set_scheme("https"); }
+                    "ws" => { let _ = u.set_scheme("http"); }
+                    _ => {}
+                }
+                u.set_path("/health");
+                u.set_query(None);
+                Some(u.to_string())
+            })
+            .unwrap_or_else(|| "https://live.pro-talk.ru/health".into());
+        probes.push(Probe {
+            id: "protalk",
+            route_svc: "protalk",
+            url: health_url,
+            header: None,
+        });
+    }
     if youtube_available {
         probes.push(Probe {
             id: "youtube",

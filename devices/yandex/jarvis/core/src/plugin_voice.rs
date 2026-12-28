@@ -33,7 +33,7 @@ const DEFAULT_RATE: usize = 24_000;
 const MAX_AUDIO_B64: usize = 400 * 1024;
 
 /// Имена движков ядра: плагин с таким id не может стать Realtime-провайдером.
-pub const RESERVED: &[&str] = &["", "live", "openai", "gemini", "grok", "eleven_realtime", "elevenlabs", "chatgpt", "classic"];
+pub const RESERVED: &[&str] = &["", "live", "openai", "gemini", "grok", "eleven_realtime", "elevenlabs", "chatgpt", "protalk", "classic"];
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, Weak<PluginVoice>>>> = LazyLock::new(Mutex::default);
 

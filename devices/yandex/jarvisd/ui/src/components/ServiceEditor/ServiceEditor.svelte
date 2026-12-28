@@ -4,6 +4,7 @@
   import AccountSettings from "./AccountSettings.svelte";
   import HomeAssistant from "./HomeAssistant.svelte";
   import KeySettings from "./KeySettings.svelte";
+  import ProTalkSettings from "./ProTalkSettings.svelte";
   import VpnSubscriptions from "./VpnSubscriptions.svelte";
   import VpnSwitch from "./VpnSwitch.svelte";
 
@@ -71,6 +72,8 @@
 <div class="cn-body" bind:this={body}>
   {#if service.keyField}
     <KeySettings {service} state={snapshot} {action} {keydown} />
+  {:else if id === "protalk"}
+    <ProTalkSettings state={snapshot} {refresh} {action} />
   {:else if id === "homeassistant"}
     <HomeAssistant state={snapshot} {refresh} bind:this={homeAssistant} />
   {:else if id === "vpn"}
@@ -156,6 +159,8 @@
   <div class="row cn-foot"><span class="spacer"></span>
     <button type="button" class="btn ghost danger" data-clear={id} onclick={action}>{multipleKeys ? "Убрать все ключи" : "Убрать ключ"}</button>
   </div>
+{:else if id === "protalk" && snapshot.protalk?.configured}
+  {@render drop("pt-clear", "Отключить")}
 {:else if id === "homeassistant" && service.on}
   {@render drop("ha-disconnect", "Отключить", (event) => homeAssistant.disconnect(event))}
 {:else if id === "vpn" && vpn.set}

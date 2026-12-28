@@ -1071,6 +1071,13 @@ pub fn key_missing(host: &Host, s: &Settings, engine: &str) -> String {
         "eleven_realtime" => "elevenlabs",
         id => id,
     };
+    if id == "protalk" {
+        return if s.protalk_bot_id.trim().is_empty() || s.protalk_bot_token.trim().is_empty() {
+            "Настройте ProTalk (bot_id и bot_token) в «Подключениях» или в профиле ассистента".into()
+        } else {
+            String::new()
+        };
+    }
     // Realtime-провайдер из стороннего плагина (#137): плагин отвечает сам за себя.
     if !crate::plugin_voice::RESERVED.contains(&id)
         && host.inner.lock().unwrap().plugins.get(id).is_some_and(|p| p.manifest.provides("realtime"))
@@ -1168,6 +1175,13 @@ pub fn llm_missing(host: &Host, s: &Settings, p: &Profile) -> String {
 
 pub fn profile_missing(host: &Host, s: &Settings, p: &Profile) -> String {
     if !p.is_classic() {
+        if p.engine == "protalk" {
+            let (bot_id, bot_token, _, _) = s.effective_protalk(p);
+            if bot_id.is_empty() || bot_token.is_empty() {
+                return "Настройте ProTalk (bot_id и bot_token) в «Подключениях» или в профиле ассистента".into();
+            }
+            return String::new();
+        }
         return key_missing(host, s, &p.engine);
     }
     for msg in [stt_missing(host, s, p), llm_missing(host, s, p), tts_missing(host, s, p)] {
@@ -3253,6 +3267,24 @@ impl Engine {
                 speaker,
             );
         }
+        if p.engine == "protalk" {
+            let (bot_id, bot_token, ws_base, bot_name) = s.effective_protalk(p);
+            let cfg = crate::protalk_realtime::ProTalkRealtimeConfig {
+                bot_id,
+                bot_token,
+                ws_base,
+                sample_rate: crate::protalk_realtime::PROTALK_INPUT_RATE,
+                bot_name,
+                wait_tools: true,
+            };
+            return crate::protalk_realtime::ProTalkRealtimeSession::open(
+                &self.rt,
+                Some(self.tools.clone()),
+                self.journal.clone(),
+                cfg,
+                Some(self.proxy.clone()),
+            );
+        }
         if ["", "live", "openai", "gemini", "grok", "eleven_realtime"].contains(&p.engine.as_str()) {
             let eleven_fallbacks = if p.engine == "eleven_realtime" {
                 vec![
@@ -4262,6 +4294,7 @@ impl Engine {
             }
             let ready_timeout = match p.engine.as_str() {
                 "chatgpt" => crate::chatgpt::READY_TIMEOUT,
+                "protalk" => crate::protalk_realtime::READY_TIMEOUT,
                 id if !crate::plugin_voice::RESERVED.contains(&id) => crate::plugin_voice::READY_TIMEOUT,
                 "gemini" | "eleven_realtime" => Duration::from_secs(25),
                 _ => Duration::from_secs(12),
@@ -4294,6 +4327,8 @@ impl Engine {
                 log::info!("Gemini: разговор готов за {:.2} с", opening_at.elapsed().as_secs_f64());
             } else if p.engine == "eleven_realtime" {
                 log::info!("ElevenLabs: разговор готов за {:.2} с", opening_at.elapsed().as_secs_f64());
+            } else if p.engine == "protalk" {
+                log::info!("ProTalk: разговор готов за {:.2} с", opening_at.elapsed().as_secs_f64());
             }
             x.dialog().touch();
             self.leds.set(Mode::Listening);
@@ -4621,23 +4656,28 @@ impl Engine {
                 } else {
                     fastcmd::alice_schedule(&command)
                 };
+                let stop_vol_only = x.local_stop_and_volume_only();
                 if id != pre_checked || text != pre_checked_text {
                     pre_checked = id;
                     pre_checked_text.clone_from(&text);
                     let local_timers = self.store.with(|st| st.native_timers || st.standalone_no_alice);
                     let is_local_vol = crate::speakervol::parse_volume_command(&command).is_some();
-                    let should_pre_mute = crate::multiroom::house::matches(&command)
-                        || self.tools.local_vacuum_room(&command)
-                        || (question.is_none() && crate::delayed::matches(&command, &self.store.now()))
-                        || (question.is_none() && crate::home::get().is_some_and(|h| crate::home::manage::matches(&h, &command)))
-                        || (crate::led_scene::lamp_command(&command).is_some() && crate::led::lamp_available()) || is_stop
-                        || set_alarm_music
-                        || (question.is_none()
-                            && ((!local_timers && schedule == fastcmd::AliceSchedule::Ready)
-                                || crate::bluetooth::parse_bt_command(&command).is_some()
-                                || crate::bluetooth::asks_status(&command)
-                                || is_local_vol
-                                || (local_timers && self.timers.matches_voice(&command, &self.store.now()))));
+                    let should_pre_mute = if stop_vol_only {
+                        is_stop || is_local_vol
+                    } else {
+                        crate::multiroom::house::matches(&command)
+                            || self.tools.local_vacuum_room(&command)
+                            || (question.is_none() && crate::delayed::matches(&command, &self.store.now()))
+                            || (question.is_none() && crate::home::get().is_some_and(|h| crate::home::manage::matches(&h, &command)))
+                            || (crate::led_scene::lamp_command(&command).is_some() && crate::led::lamp_available()) || is_stop
+                            || set_alarm_music
+                            || (question.is_none()
+                                && ((!local_timers && schedule == fastcmd::AliceSchedule::Ready)
+                                    || crate::bluetooth::parse_bt_command(&command).is_some()
+                                    || crate::bluetooth::asks_status(&command)
+                                    || is_local_vol
+                                    || (local_timers && self.timers.matches_voice(&command, &self.store.now()))))
+                    };
                     if should_pre_mute {
                         if !pre_muted || !x.dialog().muted() {
                             x.dialog().mute();
@@ -4651,7 +4691,7 @@ impl Engine {
                 }
                 let quiet_for = self.st.lock().unwrap().last_loud.map(|time| time.elapsed()).unwrap_or(Duration::MAX);
                 let finalized = x.dialog().user_finalized();
-                let dictating = crate::multiroom::house::dictating(&command);
+                let dictating = !stop_vol_only && crate::multiroom::house::dictating(&command);
                 let settled = if dictating {
                     note_settled(finalized, since, quiet_for)
                 } else {
@@ -4661,13 +4701,13 @@ impl Engine {
                 if settled {
                     checked = id;
                     checked_text.clone_from(&text);
-                    let local = self.tools.speaker_handles(&command);
+                    let local = !stop_vol_only && self.tools.speaker_handles(&command);
                     if !is_stop && !local && x.dialog().tool_called_on_turn(id) {
                         if pre_muted {
                             x.dialog().unmute();
                             pre_muted = false;
                         }
-                    } else if let Some(question) = question.filter(|_| !local) {
+                    } else if let Some(question) = question.filter(|_| !local && !stop_vol_only) {
                         pre_muted = false;
                         x.dialog().annotate("уточнение", question);
                         x.dialog().finish_for_readback();
@@ -4854,6 +4894,66 @@ impl Engine {
             if answer.is_empty() { x.dialog().finish_turn(""); }
             else { x.dialog().finish_for_readback(); }
         };
+        if x.local_stop_and_volume_only() {
+            if fastcmd::is_stop(&cmd) {
+                if self.alarm_requires_button() {
+                    x.dialog().mute();
+                    log::info!("Джарвис: «{text}» — будильник выключается только кнопкой паузы на колонке");
+                    note("таймер", crate::timers::ALARM_BUTTON_ONLY_REPLY);
+                    return HandleResult::Done;
+                }
+                if fastcmd::is_stop_all(&cmd) {
+                    self.stop_voice("голосовая команда «стоп»");
+                } else {
+                    quiet();
+                    if self.dismiss_timer(from) {
+                        note("таймер", "Сигнал выключен.");
+                        return HandleResult::Done;
+                    }
+                }
+                log::info!("Джарвис: «{text}» — остановка ({from})");
+                x.dialog().request_stop();
+                note("стоп", "");
+                return HandleResult::Done;
+            }
+            if let Some(va) = crate::speakervol::parse_volume_command(&cmd) {
+                quiet();
+                let cue = crate::sounds::Sound::for_volume_action(va);
+                match va {
+                    crate::speakervol::VolumeAction::Mute(m) => {
+                        if let Err(error) = crate::speakervol::set_mute(m) {
+                            log::warn!("громкость: не удалось переключить звук: {error}");
+                            return HandleResult::DoneSay("Не удалось переключить звук.".into());
+                        }
+                    }
+                    crate::speakervol::VolumeAction::Set(lvl) => {
+                        if let Err(error) = crate::speakervol::set_alice_volume(lvl) {
+                            log::warn!("громкость: не удалось выставить уровень {lvl}: {error}");
+                            let answer = "Не удалось изменить громкость.";
+                            note("громкость", answer);
+                            return HandleResult::DoneSay(answer.into());
+                        }
+                        log::info!("громкость: команда выставить уровень {lvl} ({from})");
+                        self.leds.flash_volume(lvl);
+                    }
+                    crate::speakervol::VolumeAction::Step(d) | crate::speakervol::VolumeAction::StationStep(d) => {
+                        if crate::speakervol::claim_step(d) {
+                            if matches!(va, crate::speakervol::VolumeAction::Step(_))
+                                && let Some(step) = self.rt.block_on(self.music.phone.volume_step(d))
+                            {
+                                step.flash(&self.leds);
+                            } else {
+                                self.leds.flash_volume(crate::speakervol::step_volume(d));
+                            }
+                        }
+                    }
+                }
+                note("громкость", "");
+                self.play_sound(cue);
+                return HandleResult::Done;
+            }
+            return HandleResult::Pass;
+        }
         if crate::hardware::has_battery() && crate::hardware::asks_battery(&cmd) {
             let reply = crate::hardware::battery_status();
             quiet();
@@ -5259,6 +5359,22 @@ impl Engine {
                 Some(self.proxy.clone()),
                 f32::from_bits(self.input_bg_bits.load(Ordering::Relaxed)),
                 None,
+            )
+        } else if p.engine == "protalk" {
+            let (bot_id, bot_token, ws_base, bot_name) = s.effective_protalk(p);
+            crate::protalk_realtime::ProTalkRealtimeSession::open(
+                &self.rt,
+                None,
+                Arc::new(Journal::default()),
+                crate::protalk_realtime::ProTalkRealtimeConfig {
+                    bot_id,
+                    bot_token,
+                    ws_base,
+                    sample_rate: crate::protalk_realtime::PROTALK_INPUT_RATE,
+                    bot_name,
+                    wait_tools: false,
+                },
+                Some(self.proxy.clone()),
             )
         } else if ["", "live", "openai", "gemini", "grok", "eleven_realtime"].contains(&p.engine.as_str()) {
             crate::cloud_voice::Voice::open_with(

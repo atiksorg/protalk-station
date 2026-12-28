@@ -36,12 +36,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let mut protalk_payload: Option<protalk_config::ProTalkInstallPayload> = None;
     if let Some(uri) = deep_link {
         let (token, api_base) = protalk_config::parse_deep_link(&uri)?;
         let api = api_base.unwrap_or_else(|| "https://station.pro-talk.ru".to_string());
         match protalk_config::claim_install_token(&api, &token).await {
             Ok(payload) => {
-                println!("ProTalk Station: загружена конфигурация бота «{}» (bot_id={})", payload.bot_name, payload.bot_id);
+                println!(
+                    "ProTalk Station: загружена конфигурация бота «{}» (bot_id={})",
+                    payload.bot_name, payload.bot_id
+                );
+                protalk_payload = Some(payload);
             }
             Err(err) => {
                 eprintln!("Предупреждение: не удалось загрузить токен установки: {err}");
@@ -49,8 +54,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     } else if let Some(path) = config_path {
         let payload = protalk_config::load_config_file(&path)?;
-        println!("ProTalk Station: загружен файл конфигурации бота «{}» (bot_id={})", payload.bot_name, payload.bot_id);
+        println!(
+            "ProTalk Station: загружен файл конфигурации бота «{}» (bot_id={})",
+            payload.bot_name, payload.bot_id
+        );
+        protalk_payload = Some(payload);
     }
 
-    installer::run(skip_panel_check).await
+    installer::run(skip_panel_check, protalk_payload).await
 }

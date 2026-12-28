@@ -2,6 +2,7 @@
   import SettingSelect from "#components/SettingSelect.svelte";
   import { untrack } from "svelte";
   import { api, tip } from "#helpers/core.js";
+  import { parseProTalkConfigFile } from "#helpers/protalk.js";
   import { S } from "#state/panelState.js";
   import { spareAssistants, usesOpenAiModel } from "../profileDraft.js";
   import { brainOptions, modelKind } from "./options.js";
@@ -21,7 +22,14 @@
   let requestedEffort = $state(original.effort);
   let geminiAgents = $state.raw(defaultAgentPresets);
   let geminiAgentsLoaded = false;
+  let protalkError = $state("");
   let classic = $derived(profile.engine === "classic");
+  let hasProfileProTalk = $derived(Boolean(
+    (profile.protalk_bot_id || "").trim()
+    || profile.protalk_token_set
+    || (profile.protalk_bot_token && profile.protalk_bot_token !== "__clear__")
+    || (profile.protalk_ws_url || "").trim()
+  ));
   const spares = spareAssistants(S.profiles, original.id);
   let subscription = $derived(profile.engine === "chatgpt" || (classic && profile.llm_engine === "chatgpt"));
   let dotEnabled = $derived(profile.engine === "chatgpt" && profile.chatgpt_dot);
@@ -72,6 +80,38 @@
     draft.geminiModels = next;
     draft.gemini = next[0] || draft.gemini;
     onchange();
+  }
+
+  async function importProTalk(event) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    protalkError = "";
+    try {
+      const cfg = parseProTalkConfigFile(await file.text());
+      const patch = {
+        protalk_bot_id: cfg.bot_id,
+        protalk_bot_token: cfg.bot_token,
+        protalk_ws_url: cfg.ws_url || profile.protalk_ws_url || "",
+      };
+      if (!profile.name.trim() && cfg.bot_name) patch.name = cfg.bot_name;
+      onedit(patch);
+    } catch (error) {
+      protalkError = error?.message || "Не удалось прочитать файл .protalk";
+    } finally {
+      input.value = "";
+    }
+  }
+
+  function resetProTalkOverride() {
+    protalkError = "";
+    onedit({
+      protalk_bot_id: "",
+      protalk_bot_token: "__clear__",
+      protalk_ws_url: "",
+      protalk_token_set: false,
+      protalk_bot_token_mask: "",
+    });
   }
 
   export function getValues() {
@@ -232,6 +272,40 @@
           {/each}
         </div>
       </div>
+    {:else if engineReady && profile.engine === "protalk"}
+      <div class="f">
+        <label for="p-protalk-file">Импорт .protalk для этого ассистента</label>
+        <input id="p-protalk-file" type="file" accept=".protalk,.json" onchange={importProTalk}>
+        {#if protalkError}<p class="err" role="alert">{protalkError}</p>{/if}
+      </div>
+      <div class="f">
+        <label for="p-protalk-bot-id">ID бота</label>
+        <input id="p-protalk-bot-id" type="text" maxlength="128" autocomplete="off" spellcheck="false"
+          value={profile.protalk_bot_id || ""}
+          placeholder={S.protalk?.bot_id ? `Из общих подключений (#${S.protalk.bot_id})` : "ID бота ProTalk"}
+          oninput={(event) => onedit({ protalk_bot_id: event.currentTarget.value.trim() })}>
+      </div>
+      <div class="f">
+        <label for="p-protalk-bot-token">Токен бота</label>
+        <input id="p-protalk-bot-token" type="password" maxlength="512" autocomplete="off" spellcheck="false"
+          value={profile.protalk_bot_token === "__clear__" ? "" : (profile.protalk_bot_token || "")}
+          placeholder={profile.protalk_token_set
+            ? `Сохранён (${profile.protalk_bot_token_mask})`
+            : (S.protalk?.configured ? "Используется общий токен" : "Токен бота ProTalk")}
+          oninput={(event) => onedit({ protalk_bot_token: event.currentTarget.value.trim() })}>
+      </div>
+      <div class="f">
+        <label for="p-protalk-ws-url">Адрес WebSocket</label>
+        <input id="p-protalk-ws-url" type="url" maxlength="256" autocomplete="off" spellcheck="false"
+          value={profile.protalk_ws_url || ""}
+          placeholder={S.protalk?.ws_url || "wss://live.pro-talk.ru/ws"}
+          oninput={(event) => onedit({ protalk_ws_url: event.currentTarget.value.trim() })}>
+      </div>
+      {#if hasProfileProTalk}
+        <div>
+          <button class="btn sm ghost" type="button" onclick={resetProTalkOverride}>Использовать общие настройки</button>
+        </div>
+      {/if}
     {/if}
 
     {#if engineReady && usesGemini}
@@ -275,7 +349,7 @@
         </div>
       {/if}
     {/if}
-    {#if engineReady && !classic && providers.text.length}
+    {#if engineReady && !classic && profile.engine !== "protalk" && providers.text.length}
       <div class="f">
         <label for="p-llm-plugin">Текстовая модель из плагина</label>
         <select id="p-llm-plugin" value={profile.llm_plugin || ""} onchange={(e) => onedit({ llm_plugin: e.currentTarget.value })}>
@@ -303,7 +377,7 @@
         <small>Голос выбирается на вкладке «Голос» из вашего аккаунта ElevenLabs.</small>
       </div>
     {/if}
-    {#if !(classic && profile.llm_engine === "local")}
+    {#if !(classic && profile.llm_engine === "local") && profile.engine !== "protalk"}
       <div class="f">
         <label for="p-web">Поиск в интернете {@html tip("Для погоды, новостей, курсов и всего свежего. Без него Джарвис знает только то, чему его научили. На бесплатном тарифе Gemini у поиска отдельный жёсткий лимит — если сразу упирается в квоту, попробуйте выключить.")}</label>
         <SettingSelect label="Поиск в интернете" id="p-web" value={profile.web_search} onchange={(next) => onedit({ web_search: next })} />

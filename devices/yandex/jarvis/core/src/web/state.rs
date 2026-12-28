@@ -51,6 +51,7 @@ pub const NET_SERVICES: &[(&str, &str, bool)] = &[
     ("gemini", "Google Gemini", true),
     ("grok", "xAI Grok", true),
     ("elevenlabs", "ElevenLabs", true),
+    ("protalk", "ProTalk", false),
     ("youtube", "YouTube", false),
     ("xiaomi", "Xiaomi Home", false),
     ("smartlife", "Smart Life", false),
@@ -279,15 +280,41 @@ pub async fn state(State(app): State<App>) -> Json<Value> {
         .iter()
         .map(|sub| crate::vpn_sub::subscription_view(sub, active_link))
         .collect();
+    let profiles_view: Vec<Value> = s
+        .profiles
+        .iter()
+        .map(|p| {
+            let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+            if let Some(obj) = v.as_object_mut() {
+                let has_token = !p.protalk_bot_token.trim().is_empty();
+                obj.insert("protalk_bot_token".into(), Value::String(String::new()));
+                obj.insert("protalk_token_set".into(), Value::Bool(has_token));
+                obj.insert("protalk_bot_token_mask".into(), Value::String(mask(&p.protalk_bot_token)));
+            }
+            v
+        })
+        .collect();
+    let protalk_ws = if s.protalk_ws_url.trim().is_empty() {
+        crate::protalk_realtime::DEFAULT_PROTALK_WS_BASE
+    } else {
+        s.protalk_ws_url.trim()
+    };
     let mut out = json!({
         "version": version(),
         "home_plugin": match app.plugins.provider("homeassistant") {
             Ok(_) => json!({"available": true}),
             Err(e) => json!({"available": false, "error": e}),
         },
-        "profiles": s.profiles, "active": s.active, "last_profile": app.engine.last_profile(), "prompts": s.prompts, "live_voices": s.live_voices,
+        "profiles": profiles_view, "active": s.active, "last_profile": app.engine.last_profile(), "prompts": s.prompts, "live_voices": s.live_voices,
         "keys": {"openai": mask(&s.openai_key), "gemini": mask(&s.gemini_key), "grok": mask(&s.grok_key),
                  "elevenlabs": mask(&s.elevenlabs_key), "yandex": mask(&s.yandex_token)},
+        "protalk": {
+            "configured": !s.protalk_bot_id.trim().is_empty() && !s.protalk_bot_token.trim().is_empty(),
+            "bot_id": s.protalk_bot_id,
+            "bot_name": s.protalk_bot_name,
+            "ws_url": protalk_ws,
+            "token_mask": mask(&s.protalk_bot_token),
+        },
         "eleven_keys": eleven, "gemini_keys": gemini, "gemini_pool": gemini_pool_summary, "vpn": vpn,
         "chatgpt": {"accounts": crate::chatgpt_accounts::summary(&s)["accounts"], "active_id": s.chatgpt_active, "auto_switch":s.chatgpt_auto_switch, "signed_in": crate::settings::has_all(&s.chatgpt, &["refresh", "account"]),
                     "plan": str_of(&s.chatgpt, "plan"), "email": str_of(&s.chatgpt, "email"),

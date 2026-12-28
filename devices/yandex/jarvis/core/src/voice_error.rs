@@ -280,6 +280,7 @@ pub fn provider_display(provider: &str) -> &'static str {
         "openai" | "live" => "OpenAI",
         "grok" => "Grok",
         "elevenlabs" | "eleven_realtime" => "ElevenLabs",
+        "protalk" => "ProTalk",
         "classic" => "Джарвис",
         _ => "AI",
     }
@@ -292,6 +293,7 @@ fn provider_spoken(provider: &str) -> &'static str {
         "openai" | "live" => "Опен Эй Ай",
         "grok" => "Грок",
         "elevenlabs" | "eleven_realtime" => "Элевен Лабс",
+        "protalk" => "ПроТолк",
         "classic" => "Джарвис",
         _ => "нейросеть",
     }
@@ -304,6 +306,7 @@ fn provider_spoken_genitive(provider: &str) -> &'static str {
         "openai" | "live" => "Опен Эй Ай",
         "grok" => "Грока",
         "elevenlabs" | "eleven_realtime" => "Элевен Лабс",
+        "protalk" => "ПроТолка",
         "classic" => "Джарвиса",
         _ => "сервиса",
     }
@@ -415,6 +418,8 @@ fn find_secret_marker(s: &str) -> Option<SecretSpan> {
         ("sk-", "***"),
         ("xai-", "***"),
         ("key=", "key=***"),
+        ("botToken=", "botToken=***"),
+        ("bottoken=", "bottoken=***"),
         ("Bearer ", "Bearer ***"),
         ("bearer ", "bearer ***"),
     ];

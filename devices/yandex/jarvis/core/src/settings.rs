@@ -380,6 +380,7 @@ impl Profile {
 
     pub fn is_classic(&self) -> bool {
         self.engine != "eleven_realtime"
+            && self.engine != "protalk"
             && (self.mode == "classic" || self.engine == "elevenlabs" || self.engine == "classic")
     }
 
@@ -715,6 +716,15 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "nd")]
     pub eleven_keys: Vec<ElevenKey>,
+    /// Глобальные настройки подключения ProTalk Realtime Voice (`wss://live.pro-talk.ru/ws`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_bot_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_bot_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_ws_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_bot_name: String,
 
     pub vless: String,
     pub proxy_yandex: bool,
@@ -1072,10 +1082,37 @@ impl Settings {
         self.profiles.iter().find(|p| p.name.to_lowercase() == q_low).cloned()
     }
 
+    /// Итоговые параметры ProTalk для профиля: значения профиля перекрывают глобальные настройки.
+    pub fn effective_protalk(&self, p: &Profile) -> (String, String, String, String) {
+        let bot_id = if !p.protalk_bot_id.trim().is_empty() {
+            p.protalk_bot_id.trim().to_string()
+        } else {
+            self.protalk_bot_id.trim().to_string()
+        };
+        let bot_token = if !p.protalk_bot_token.trim().is_empty() {
+            p.protalk_bot_token.trim().to_string()
+        } else {
+            self.protalk_bot_token.trim().to_string()
+        };
+        let ws_url = if !p.protalk_ws_url.trim().is_empty() {
+            p.protalk_ws_url.trim().to_string()
+        } else if !self.protalk_ws_url.trim().is_empty() {
+            self.protalk_ws_url.trim().to_string()
+        } else {
+            crate::protalk_realtime::DEFAULT_PROTALK_WS_BASE.to_string()
+        };
+        let bot_name = if !p.name.trim().is_empty() {
+            p.name.trim().to_string()
+        } else {
+            self.protalk_bot_name.trim().to_string()
+        };
+        (bot_id, bot_token, ws_url, bot_name)
+    }
+
     /// Если у активного профиля ещё не выбран голосовой движок, выбрать только что подключённый.
     pub fn auto_select_engine(&mut self, service: &str) {
         let engine = match service {
-            "chatgpt" | "openai" | "gemini" | "grok" => service,
+            "chatgpt" | "openai" | "gemini" | "grok" | "protalk" => service,
             "elevenlabs" => "eleven_realtime",
             _ => return,
         };
@@ -1515,6 +1552,10 @@ impl Store {
             timezone: String,
             yandex_token: String,
             elevenlabs_key: String,
+            protalk_bot_id: String,
+            protalk_bot_token: String,
+            protalk_ws_url: String,
+            protalk_bot_name: String,
             city: String,
             prompts: Vec<Prompt>,
             active_prompt: String,
@@ -1537,6 +1578,10 @@ impl Store {
             set(&mut s.timezone, &seed.timezone);
             set(&mut s.yandex_token, &seed.yandex_token);
             set(&mut s.city, &seed.city);
+            set(&mut s.protalk_bot_id, seed.protalk_bot_id.trim());
+            set(&mut s.protalk_bot_token, seed.protalk_bot_token.trim());
+            set(&mut s.protalk_ws_url, seed.protalk_ws_url.trim());
+            set(&mut s.protalk_bot_name, seed.protalk_bot_name.trim());
             if !seed.elevenlabs_key.is_empty() {
                 s.add_eleven_key(&seed.elevenlabs_key);
             }
@@ -1560,6 +1605,19 @@ impl Store {
                         np.prompt = p.prompt.clone();
                     }
                     *p = np;
+                }
+            } else if !seed.protalk_bot_id.trim().is_empty() && !seed.protalk_bot_token.trim().is_empty() {
+                for p in s.profiles.iter_mut().filter(|p| p.id == active) {
+                    p.engine = "protalk".into();
+                    p.mode = "live".into();
+                    p.protalk_bot_id = seed.protalk_bot_id.trim().into();
+                    p.protalk_bot_token = seed.protalk_bot_token.trim().into();
+                    if !seed.protalk_ws_url.trim().is_empty() {
+                        p.protalk_ws_url = seed.protalk_ws_url.trim().into();
+                    }
+                    if !seed.protalk_bot_name.trim().is_empty() {
+                        p.name = seed.protalk_bot_name.trim().into();
+                    }
                 }
             }
             if !seed.active_prompt.is_empty() {

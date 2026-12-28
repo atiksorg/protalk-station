@@ -1,21 +1,26 @@
 //! Поддержка глубоких ссылок `protalk-station://install?token=...` и файлов конфигурации `.protalk`
 //! в настольном установщике ProTalk Station для Яндекс Колонки.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{fs, path::Path};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProTalkInstallPayload {
+    #[serde(default = "default_version")]
     pub version: u32,
+    #[serde(default)]
     pub device_type: String,
+    #[serde(alias = "botId", deserialize_with = "deserialize_string_or_number")]
     pub bot_id: String,
+    #[serde(alias = "botToken")]
     pub bot_token: String,
+    #[serde(default, alias = "botName")]
     pub bot_name: String,
     #[serde(default)]
     pub ai_model: String,
     #[serde(default)]
     pub greeting: String,
-    #[serde(default = "default_ws_url")]
+    #[serde(default = "default_ws_url", alias = "ws_url", alias = "wsUrl")]
     pub realtime_ws_url: String,
     #[serde(default = "default_wake_word")]
     pub wake_word: String,
@@ -25,6 +30,22 @@ pub struct ProTalkInstallPayload {
     pub install_token: String,
     #[serde(default)]
     pub api_base: String,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+fn deserialize_string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        _ => Err(serde::de::Error::custom("bot_id должен быть строкой или числом")),
+    }
 }
 
 fn default_ws_url() -> String {

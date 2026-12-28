@@ -98,6 +98,19 @@
       }
       const needsElevenVoice = profile.engine === "eleven_realtime" || (profile.engine === "classic" && profile.tts_engine === "elevenlabs");
       if (needsElevenVoice && !payload.tts_voice) { tab = "voice"; throw new Error("Выберите голос ElevenLabs"); }
+      if (profile.engine === "protalk") {
+        const hasBotId = Boolean(payload.protalk_bot_id || S.protalk?.bot_id);
+        const tokenCleared = payload.protalk_bot_token === "__clear__";
+        const hasToken = Boolean(
+          (payload.protalk_bot_token && !tokenCleared)
+          || (profile.protalk_token_set && !tokenCleared)
+          || S.protalk?.configured
+        );
+        if (!hasBotId || !hasToken) {
+          tab = "brain";
+          throw new Error("Загрузите .protalk или укажите ID и токен бота ProTalk");
+        }
+      }
       const savedRevision = revision;
       const { id } = await api("PUT", "/api/profile", payload, { signal });
       if (!signal.aborted) {
@@ -119,6 +132,11 @@
         if (stored) {
           profile.name = stored.name;
           profile.wake_words = profileWakeWords(stored);
+          profile.protalk_bot_id = stored.protalk_bot_id || "";
+          profile.protalk_bot_token = "";
+          profile.protalk_token_set = Boolean(stored.protalk_token_set);
+          profile.protalk_bot_token_mask = stored.protalk_bot_token_mask || "";
+          profile.protalk_ws_url = stored.protalk_ws_url || "";
           basics.updateSavedWakeWords(profile.wake_words);
           brain.updateIdle(stored.idle_s);
           brain.updateSttSilence(stored.stt_silence_s);

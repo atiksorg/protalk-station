@@ -23,18 +23,32 @@ use std::{
     time::Duration,
 };
 
+use crate::protalk_config::ProTalkInstallPayload;
+
 mod adb;
 mod discovery;
 
 include!(concat!(env!("OUT_DIR"), "/ui_files.rs"));
 
 const REPO: &str = match option_env!("JARVIS_REPO") {
-    Some("") | None => "newfpv/YaJarvis",
-    Some(s) => s,
+    Some(s) => {
+        if s.is_empty() {
+            "newfpv/YaJarvis"
+        } else {
+            s
+        }
+    }
+    None => "newfpv/YaJarvis",
 };
 const VERSION: &str = match option_env!("JARVIS_VERSION") {
-    Some("") | None => "dev",
-    Some(s) => s,
+    Some(s) => {
+        if s.is_empty() {
+            "dev"
+        } else {
+            s
+        }
+    }
+    None => "dev",
 };
 const STAGE: &str = "/tmp/jarvis-setup-stage";
 const AUTOSTART_MANUAL: &str = "jarvis-autostart-manual";
@@ -110,6 +124,7 @@ struct Setup {
     token: String,
     address: SocketAddr,
     skip_panel_check: bool,
+    protalk: Option<ProTalkInstallPayload>,
     job: Mutex<Job>,
     staged_backup: Mutex<Option<StagedBackup>>,
     adb: tokio::sync::OnceCell<PathBuf>,
@@ -271,7 +286,10 @@ impl Drop for Scratch {
     }
 }
 
-pub async fn run(skip_panel_check: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(
+    skip_panel_check: bool,
+    protalk: Option<ProTalkInstallPayload>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let port = std::env::var("JARVIS_SETUP_PORT")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
@@ -282,6 +300,7 @@ pub async fn run(skip_panel_check: bool) -> Result<(), Box<dyn std::error::Error
         token: token()?,
         address,
         skip_panel_check,
+        protalk,
         job: Mutex::default(),
         staged_backup: Mutex::default(),
         adb: tokio::sync::OnceCell::new(),
@@ -1615,7 +1634,16 @@ async fn stage_install(
         bcrypt::hash(input.password, 10).map_err(|e| e.to_string())?
     };
     let seed = temp.join("seed.json");
-    jarvis_station::atomic(&seed, json!({"password_hash":password_hash,"timezone":input.timezone}).to_string().as_bytes()).map_err(|e| e.to_string())?;
+    let seed_json = build_seed_json(&password_hash, &input.timezone, app.protalk.as_ref());
+    if let Some(cfg) = app.protalk.as_ref() {
+        let label = if cfg.bot_name.trim().is_empty() {
+            format!("#{}", cfg.bot_id.trim())
+        } else {
+            format!("«{}» (#{})", cfg.bot_name.trim(), cfg.bot_id.trim())
+        };
+        app.log(&format!("Записываю конфигурацию ProTalk {label} в профиль колонки…"));
+    }
+    jarvis_station::atomic(&seed, seed_json.to_string().as_bytes()).map_err(|e| e.to_string())?;
     app.push(target, &seed, &format!("{stage}/seed.json")).await?;
     if let Some(backup) = backup {
         stage_backup_files(app, target, stage, temp, backup).await?;
@@ -2226,4 +2254,59 @@ mod mic_and_script_tests {
         h_old.abort();
         h_new.abort();
     }
+
+    #[test]
+    fn seed_json_includes_protalk_config_when_present() {
+        let plain = build_seed_json("hash", "Europe/Moscow", None);
+        assert_eq!(plain["password_hash"], "hash");
+        assert_eq!(plain["timezone"], "Europe/Moscow");
+        assert!(plain.get("protalk_bot_id").is_none());
+
+        let cfg = ProTalkInstallPayload {
+            version: 1,
+            device_type: "yandex_station".into(),
+            bot_id: " 42 ".into(),
+            bot_token: " sec_token ".into(),
+            bot_name: " Дом ".into(),
+            ai_model: String::new(),
+            greeting: String::new(),
+            realtime_ws_url: "wss://live.pro-talk.ru/ws".into(),
+            wake_word: "jarvis".into(),
+            locale: "ru".into(),
+            install_token: String::new(),
+            api_base: String::new(),
+        };
+        let seeded = build_seed_json("", "UTC", Some(&cfg));
+        assert_eq!(seeded["protalk_bot_id"], "42");
+        assert_eq!(seeded["protalk_bot_token"], "sec_token");
+        assert_eq!(seeded["protalk_ws_url"], "wss://live.pro-talk.ru/ws");
+        assert_eq!(seeded["protalk_bot_name"], "Дом");
+    }
+}
+
+fn build_seed_json(
+    password_hash: &str,
+    timezone: &str,
+    protalk: Option<&ProTalkInstallPayload>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("password_hash".into(), Value::String(password_hash.into()));
+    map.insert("timezone".into(), Value::String(timezone.into()));
+    if let Some(cfg) = protalk {
+        let bot_id = cfg.bot_id.trim();
+        let bot_token = cfg.bot_token.trim();
+        if !bot_id.is_empty() && !bot_token.is_empty() {
+            map.insert("protalk_bot_id".into(), Value::String(bot_id.into()));
+            map.insert("protalk_bot_token".into(), Value::String(bot_token.into()));
+            let ws_url = cfg.realtime_ws_url.trim();
+            if !ws_url.is_empty() {
+                map.insert("protalk_ws_url".into(), Value::String(ws_url.into()));
+            }
+            let bot_name = cfg.bot_name.trim();
+            if !bot_name.is_empty() {
+                map.insert("protalk_bot_name".into(), Value::String(bot_name.into()));
+            }
+        }
+    }
+    Value::Object(map)
 }

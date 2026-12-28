@@ -368,8 +368,20 @@ fn save_profile_in_store(
         .iter_mut()
         .find(|x| !p.id.is_empty() && x.id == p.id)
     {
+        if p.protalk_bot_token == "__clear__" {
+            p.protalk_bot_token.clear();
+        } else if p.protalk_bot_token.is_empty() {
+            // Если пользователь сбросил bot_id профиля, токен переопределения тоже очищаем;
+            // иначе сохраняем уже записанный секретный токен, т.к. /api/state его не отдаёт.
+            if !(p.protalk_bot_id.is_empty() && !old.protalk_bot_id.is_empty()) {
+                p.protalk_bot_token = old.protalk_bot_token.clone();
+            }
+        }
         *old = p.clone();
     } else {
+        if p.protalk_bot_token == "__clear__" {
+            p.protalk_bot_token.clear();
+        }
         p.id = format!("p{}", crate::settings::rand_hex(4));
         s.profiles.push(p.clone());
     }
@@ -479,6 +491,25 @@ pub async fn profile(State(app): State<App>, Json(mut p): Json<Profile>) -> Resp
         }
         let Some(voice) = crate::chatgpt::voice(&p.voice) else { return bad("Этот голос недоступен для подписки ChatGPT") };
         p.voice = voice;
+    }
+    if p.engine == "protalk" {
+        p.mode = "live".into();
+        p.protalk_bot_id = p.protalk_bot_id.trim().to_owned();
+        p.protalk_bot_token = p.protalk_bot_token.trim().to_owned();
+        p.protalk_ws_url = p.protalk_ws_url.trim().to_owned();
+        if p.protalk_bot_id.len() > 128 || p.protalk_bot_id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return bad("Некорректный ID бота ProTalk");
+        }
+        if p.protalk_bot_token.len() > 512 || p.protalk_bot_token.chars().any(char::is_control) {
+            return bad("Некорректный токен бота ProTalk");
+        }
+        if !p.protalk_ws_url.is_empty()
+            && (p.protalk_ws_url.len() > 512
+                || p.protalk_ws_url.chars().any(|c| c.is_control() || c.is_whitespace())
+                || !(p.protalk_ws_url.starts_with("wss://") || p.protalk_ws_url.starts_with("ws://")))
+        {
+            return bad("Адрес WebSocket ProTalk должен начинаться с wss:// или ws://");
+        }
     }
     if p.engine == "gemini" || (p.is_classic() && p.llm_engine == "gemini") {
         p.gemini_agent_id = p.gemini_agent_id.trim().to_owned();

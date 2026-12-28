@@ -2,6 +2,7 @@ import { S, classicEnabled, voiceEnabled } from "#state/panelState.js";
 import { usesOpenAiModel } from "../profileDraft.js";
 
 const engines = [
+  { id: "protalk", name: "ProTalk Realtime", description: "Голос и сценарии задаются в боте ProTalk; музыка и умный дом работают через инструменты колонки" },
   { id: "classic", name: "Свой пайплайн (STT → LLM → TTS)", description: "Соберите цепочку из разных провайдеров и плагинов: распознавание речи, текстовая модель (включая OpenRouter / плагины) и озвучка" },
   { id: "eleven_realtime", name: "ElevenLabs — живой разговор", description: "Eleven Realtime Mini или Max: распознавание, мозг, голос и перебивания вместе. Нужен только ключ ElevenLabs" },
   { id: "chatgpt", name: "GPT-Live по подписке", description: "Ваш ChatGPT Plus или Pro: минуты не оплачиваются, есть лимиты подписки. Нужен вход в «Подключениях»" },

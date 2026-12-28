@@ -12,9 +12,9 @@ const CONN = { open: "", net: {}, tab: "svc" };
 let connectionView;
 const servicePlugin = (id) => S.providers?.[id]?.plugin || "home";
 
-export const NET_NAMES = { chatgpt: "ChatGPT", openai: "OpenAI", gemini: "Gemini", grok: "Grok", elevenlabs: "ElevenLabs", youtube: "YouTube", vpn: "VPN" };
+export const NET_NAMES = { chatgpt: "ChatGPT", openai: "OpenAI", gemini: "Gemini", grok: "Grok", elevenlabs: "ElevenLabs", protalk: "ProTalk", youtube: "YouTube", vpn: "VPN" };
 export const VPN_NAMES = [["chatgpt", "Подписка ChatGPT"], ["openai", "OpenAI"], ["gemini", "Google Gemini"], ["grok", "xAI Grok"],
-  ["elevenlabs", "ElevenLabs"], ["youtube", "YouTube"], ["smartlife", "Smart Life"], ["xiaomi", "Xiaomi Home"], ["gdrive", "Google Диск"], ["yandex", "Яндекс"], ["plugins", "Плагины"]];
+  ["elevenlabs", "ElevenLabs"], ["protalk", "ProTalk"], ["youtube", "YouTube"], ["smartlife", "Smart Life"], ["xiaomi", "Xiaomi Home"], ["gdrive", "Google Диск"], ["yandex", "Яндекс"], ["plugins", "Плагины"]];
 
 function homeProvider(id, mono, name, about, more) {
   const provider = S[id] || {};
@@ -31,6 +31,7 @@ export function connDefs() {
   const keys = S.keys || {};
   const vpn = S.vless || {};
   const chatgpt = S.chatgpt;
+  const protalk = S.protalk || {};
   const youtube = S.youtube || {};
   const ym = S.yandex_music || {};
   const ymAccounts = Array.isArray(ym.accounts) ? ym.accounts : [];
@@ -54,6 +55,12 @@ export function connDefs() {
     { id: "homeassistant", group: "home", plugin: servicePlugin("homeassistant"), mono: "HA", name: "Home Assistant",
       about: "Полное управление умным домом, WebSocket-состояния, скрипты, климат и обратная связь HA → Джарвис",
       on: Boolean(S.home_assistant?.configured), state: S.home_assistant?.configured ? "подключено" : "не подключено" },
+    { id: "protalk", plugin: "", group: "voice", mono: "PT", name: "ProTalk",
+      about: "Прямой голосовой диалог через live.pro-talk.ru по файлу .protalk или данным бота",
+      on: Boolean(protalk.configured),
+      state: protalk.configured
+        ? (protalk.bot_name ? `${protalk.bot_name} · #${protalk.bot_id}` : `бот #${protalk.bot_id}`)
+        : "не подключено" },
     { id: "chatgpt", plugin: "", group: "voice", mono: "GP", name: "Подписка ChatGPT",
       about: "Голос Джарвиса за счёт подписки Plus или Pro — без оплаты API за минуты",
       more: "Включается у ассистента: движок «GPT-Live по подписке».",
@@ -588,6 +595,7 @@ export async function serviceAction(t, root, redraw) {
   const btn = t.closest("button[id]");
   if (!btn) return;
   switch (btn.id) {
+    case "pt-clear": if (confirm("Отключить ProTalk на колонке?")) act(btn, async () => { await api("DELETE", "/api/protalk"); delete CONN.net.protalk; await redraw(); }, "ProTalk отключён"); return;
     case "cg-in": return act(btn, async () => { await api("POST", "/api/chatgpt/login"); await redraw(); });
     case "cg-out": if (confirm("Выйти из ChatGPT на колонке?")) act(btn, async () => { await api("DELETE", "/api/chatgpt"); await redraw(); }); return;
     case "sl-in": {

@@ -6,7 +6,7 @@ import { handleApiRequest } from "./api.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONT_DIST_DIR = path.resolve(__dirname, "..", "front", "dist");
-const PORT = Number(process.env.PORT || 3228);
+const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "0.0.0.0";
 
 const MIME_TYPES = {

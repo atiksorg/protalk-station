@@ -60,6 +60,98 @@ pub async fn put(State(app):State<App>,Json(v):Json<Value>)->Response {
         Err(e)=>bad(e.to_string())
     }
 }
+pub async fn protalk_put(State(app): State<App>, Json(v): Json<Value>) -> Response {
+    let Some(obj) = v.as_object() else {
+        return bad("Ожидался JSON-объект конфигурации ProTalk");
+    };
+    let bot_id = obj
+        .get("bot_id")
+        .or_else(|| obj.get("botId"))
+        .and_then(|x| {
+            x.as_str()
+                .map(str::to_string)
+                .or_else(|| x.as_u64().map(|n| n.to_string()))
+                .or_else(|| x.as_i64().map(|n| n.to_string()))
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let bot_token = obj
+        .get("bot_token")
+        .or_else(|| obj.get("botToken"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let ws_url = obj
+        .get("ws_url")
+        .or_else(|| obj.get("realtime_ws_url"))
+        .or_else(|| obj.get("wsUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let bot_name = obj
+        .get("bot_name")
+        .or_else(|| obj.get("botName"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if bot_id.is_empty() || bot_id.len() > 128 || bot_id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return bad("Укажите корректный bot_id ProTalk (без пробелов)");
+    }
+    if bot_token.len() > 512 || bot_token.chars().any(char::is_control) {
+        return bad("Некорректный bot_token ProTalk");
+    }
+    if !ws_url.is_empty()
+        && (ws_url.len() > 512
+            || ws_url.chars().any(|c| c.is_control() || c.is_whitespace())
+            || !(ws_url.starts_with("wss://") || ws_url.starts_with("ws://")))
+    {
+        return bad("Адрес WebSocket ProTalk должен начинаться с wss:// или ws://");
+    }
+    if bot_name.chars().count() > 80 {
+        return bad("Имя бота ProTalk — не длиннее 80 символов");
+    }
+
+    match app.store.update(|s| -> Result<(), std::io::Error> {
+        let effective_token = if bot_token.is_empty() {
+            s.protalk_bot_token.trim().to_string()
+        } else {
+            bot_token.clone()
+        };
+        if effective_token.is_empty() {
+            return Err(std::io::Error::other("Укажите bot_token ProTalk"));
+        }
+        s.protalk_bot_id = bot_id.clone();
+        s.protalk_bot_token = effective_token;
+        s.protalk_ws_url = ws_url.clone();
+        if !bot_name.is_empty() {
+            s.protalk_bot_name = bot_name.clone();
+        }
+        s.auto_select_engine("protalk");
+        Ok(())
+    }) {
+        Ok(()) => ok(),
+        Err(e) => bad(e.to_string()),
+    }
+}
+
+pub async fn protalk_delete(State(app): State<App>) -> Response {
+    match app.store.update(|s| -> Result<(), std::io::Error> {
+        s.protalk_bot_id.clear();
+        s.protalk_bot_token.clear();
+        s.protalk_ws_url.clear();
+        s.protalk_bot_name.clear();
+        Ok(())
+    }) {
+        Ok(()) => ok(),
+        Err(e) => bad(e.to_string()),
+    }
+}
+
 pub async fn gemini_pool(State(app):State<App>,Json(v):Json<Value>)->Response{pool(&app,"gemini",v)}
 pub async fn eleven_pool(State(app):State<App>,Json(v):Json<Value>)->Response{pool(&app,"elevenlabs",v)}
 pub async fn eleven_voices(State(app):State<App>)->Response{

@@ -6,10 +6,10 @@
     "node": "^22.17.0 || >=24"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "vite build",
     "duild": "vite build",
-    "preview": "vite preview",
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
     "start": "node back/server.js",
     "build:yandex-installer": "vite build --config devices/yandex/vite.config.js --mode installer",
     "build:yandex-panel": "vite build --config devices/yandex/jarvisd/ui/vite.config.js"

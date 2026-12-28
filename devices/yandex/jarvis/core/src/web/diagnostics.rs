@@ -207,6 +207,10 @@ pub(crate) fn collect_secrets(s: &crate::settings::Settings) -> Vec<String> {
     for entry in &s.eleven_keys {
         push_secret(&mut set, &entry.key);
     }
+    push_secret(&mut set, &s.protalk_bot_token);
+    for profile in &s.profiles {
+        push_secret(&mut set, &profile.protalk_bot_token);
+    }
     push_secret(&mut set, &s.yandex_token);
     push_secret(&mut set, &s.vless);
     for line in s.vless.lines() {

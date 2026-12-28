@@ -202,6 +202,7 @@ pub fn router(app: App) -> Router {
         .route("/api/password", put(auth::change_password))
         .route("/api/settings", put(config::settings))
         .route("/api/keys", put(keys::put))
+        .route("/api/protalk", put(keys::protalk_put).delete(keys::protalk_delete))
         .route("/api/gemini-keys", put(keys::gemini_pool))
         .route("/api/eleven-keys", put(keys::eleven_pool))
         .route("/api/elevenlabs/voices", get(keys::eleven_voices))
