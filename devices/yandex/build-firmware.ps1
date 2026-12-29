@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Interactive Windows 11 builder for Yandex Station firmware packages (station-armv7.zip / station-arm64.zip).
 
@@ -88,9 +88,9 @@ function Read-YesNo([string]$Prompt, [bool]$DefaultYes) {
             return $DefaultYes
         }
         $norm = $raw.Trim().ToLowerInvariant()
-        if ($norm -in @('y', 'yes', 'д', 'да')) { return $true }
-        if ($norm -in @('n', 'no', 'н', 'нет')) { return $false }
-        Write-Warn 'Введите Y (да) или N (нет).'
+        if ($norm -in @('y', 'yes')) { return $true }
+        if ($norm -in @('n', 'no')) { return $false }
+        Write-Warn 'Please enter Y (yes) or N (no).'
     }
 }
 
@@ -398,15 +398,15 @@ function Select-Architecture {
         return @('arm64', 'armv7')
     }
 
-    Write-Host 'Выберите вашу Яндекс Колонку (или архитектуру из лога установщика):' -ForegroundColor White
+    Write-Host 'Select your Yandex Station model / target architecture:' -ForegroundColor White
     Write-Host ''
-    Write-Host '  [1] armv7 — Станция Миди (или если установщик показал: armv7)' -ForegroundColor Yellow
-    Write-Host '  [2] arm64 — Лайт, Лайт 2, Мини 1/2/3/3 Про, Станция 2, Станция 3, Стрит, Fiero' -ForegroundColor Yellow
-    Write-Host '  [3] Обе архитектуры (arm64 + armv7) — подойдёт для любой колонки [по умолчанию]' -ForegroundColor Green
+    Write-Host '  [1] armv7 - Station Midi / 32-bit (if installer reported: armv7)' -ForegroundColor Yellow
+    Write-Host '  [2] arm64 - Lite, Lite 2, Mini 1/2/3/3 Pro, Station 2/3, Street, Fiero' -ForegroundColor Yellow
+    Write-Host '  [3] Both (arm64 + armv7) - builds both archives [default]' -ForegroundColor Green
     Write-Host ''
 
     while ($true) {
-        $choice = Read-Host 'Введите номер [1 / 2 / 3] или нажмите Enter (по умолчанию 3)'
+        $choice = Read-Host 'Enter 1, 2, or 3 (press Enter for default 3)'
         if ([string]::IsNullOrWhiteSpace($choice)) {
             return @('arm64', 'armv7')
         }
@@ -421,7 +421,7 @@ function Select-Architecture {
             '3'     { return @('arm64', 'armv7') }
             'all'   { return @('arm64', 'armv7') }
             'both'  { return @('arm64', 'armv7') }
-            default { Write-Warn 'Введите 1 (armv7), 2 (arm64) или 3 (обе архитектуры).' }
+            default { Write-Warn 'Please enter 1 (armv7), 2 (arm64), or 3 (both).' }
         }
     }
 }
@@ -470,12 +470,12 @@ $defaultVersion = if ($env:VERSION) { $env:VERSION } else { 'dev' }
 $defaultRepo = if ($env:REPO) { $env:REPO } else { 'atiksorg/protalk-station' }
 
 if (-not $Version) {
-    $Version = Read-PromptDefault 'Версия сборки (dev или, например, 0.11.8)' $defaultVersion
+    $Version = Read-PromptDefault 'Build version (dev or e.g. 0.11.8)' $defaultVersion
 }
 $Version = $Version -creplace '^v', ''
 
 if (-not $Repo) {
-    $Repo = Read-PromptDefault 'GitHub-репозиторий для OTA-обновлений (owner/repo)' $defaultRepo
+    $Repo = Read-PromptDefault 'GitHub repo for OTA updates (owner/repo)' $defaultRepo
 }
 
 $hasSetupExe = Test-Path -LiteralPath (Join-Path $setupOutDir 'ProTalkStationSetup-windows-amd64.exe') -PathType Leaf
@@ -485,18 +485,18 @@ if ($CopyToSetup) {
 } elseif ($NoCopyToSetup) {
     $shouldCopy = $false
 } elseif ($hasSetupExe) {
-    $shouldCopy = Read-YesNo 'Скопировать готовые station-*.zip и SHA256SUMS рядом с ProTalkStationSetup-windows-amd64.exe?' $true
+    $shouldCopy = Read-YesNo 'Copy station-*.zip and SHA256SUMS next to ProTalkStationSetup-windows-amd64.exe?' $true
 }
 
 Write-Host ''
-Write-Info "Папка проекта : $yandexRoot"
-Write-Info "Архитектуры   : $archesString"
-Write-Info "Версия        : $Version"
-Write-Info "Репозиторий   : $Repo"
-Write-Info "Папка вывода  : $releaseOutDir"
+Write-Info "Project dir  : $yandexRoot"
+Write-Info "Targets      : $archesString"
+Write-Info "Version      : $Version"
+Write-Info "Repository   : $Repo"
+Write-Info "Output dir   : $releaseOutDir"
 
 # Step 1: Check and install all build tools
-Write-Step 'Шаг 1/3 - Проверка и установка инструментов (Node.js, Rust, Zig, CMake, Ninja, Python, LLVM)'
+Write-Step 'Step 1/3 - Checking and installing tools (Node.js, Rust, Zig, CMake, Ninja, Python, LLVM)'
 Ensure-NodeJs
 Ensure-RustAndTargets $selectedArches
 Ensure-CommandTool 'zig' 'zig.zig' 'Zig'
@@ -511,27 +511,27 @@ if ($selectedArches -contains 'armv7') {
 Push-Location -LiteralPath $yandexRoot
 try {
     # Step 2: Build Web Panel UI
-    Write-Step 'Шаг 2/3 - Сборка веб-панели колонки (Vite + Svelte)'
+    Write-Step 'Step 2/3 - Building speaker web panel UI (Vite + Svelte)'
     $viteBin = Join-Path $yandexRoot 'node_modules\.bin\vite.cmd'
     $packageLock = Join-Path $yandexRoot 'package-lock.json'
     if (-not (Test-Path -LiteralPath $viteBin -PathType Leaf)) {
         if (Test-Path -LiteralPath $packageLock -PathType Leaf) {
-            Write-Info 'Устанавливаю npm-зависимости (npm ci)...'
+            Write-Info 'Installing npm dependencies (npm ci)...'
             Invoke-External 'npm.cmd' @('ci')
         } else {
-            Write-Info 'Устанавливаю npm-зависимости (npm install)...'
+            Write-Info 'Installing npm dependencies (npm install)...'
             Invoke-External 'npm.cmd' @('install')
         }
     }
     Invoke-External 'npm.cmd' @('run', 'build:panel')
     if (-not (Test-Path -LiteralPath (Join-Path $panelUiDir 'index.html') -PathType Leaf)) {
-        throw "Не найдена собранная веб-панель: $panelUiDir\index.html"
+        throw "Panel build output not found: $panelUiDir\index.html"
     }
-    Write-Ok "Веб-панель собрана: $panelUiDir"
+    Write-Ok "Web panel built: $panelUiDir"
 
     # Step 3: Cross-compile firmware via build.ps1
-    Write-Step "Шаг 3/3 - Кросс-компиляция прошивки ($archesString) через build.ps1"
-    Write-Info 'Первая сборка может занять 5–15 минут (компилируются Rust-крейты под ARM).'
+    Write-Step "Step 3/3 - Cross-compiling firmware ($archesString) via build.ps1"
+    Write-Info 'First build may take 5-15 minutes while compiling Rust crates for ARM.'
 
     Set-ScopedEnv 'STATION_ARCHES' $archesString
     Set-ScopedEnv 'VERSION' $Version
@@ -550,7 +550,7 @@ try {
     foreach ($a in $selectedArches) {
         $zipPath = Join-Path $releaseOutDir "station-$a.zip"
         if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
-            throw "Ожидаемый архив не найден: $zipPath"
+            throw "Expected archive was not found: $zipPath"
         }
         $producedZips += $zipPath
     }
@@ -564,26 +564,26 @@ try {
         if (Test-Path -LiteralPath $sumsPath -PathType Leaf) {
             Copy-Item -LiteralPath $sumsPath -Destination $setupOutDir -Force
         }
-        Write-Ok "Скопировано в $setupOutDir"
+        Write-Ok "Copied to $setupOutDir"
     }
 
     Write-Host ''
     Write-Host '================================================================' -ForegroundColor Green
-    Write-Host '  Сборка прошивки успешно завершена!' -ForegroundColor Green
+    Write-Host '  Firmware build succeeded!' -ForegroundColor Green
     Write-Host '================================================================' -ForegroundColor Green
     Write-Host ''
     foreach ($zipPath in $producedZips) {
         $sizeMb = [Math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
-        Write-Host "  Архив : $zipPath ($sizeMb МБ)" -ForegroundColor White
+        Write-Host "  Archive : $zipPath ($sizeMb MB)" -ForegroundColor White
     }
     if (Test-Path -LiteralPath $sumsPath -PathType Leaf) {
-        Write-Host "  Хеши  : $sumsPath" -ForegroundColor Gray
+        Write-Host "  Hashes  : $sumsPath" -ForegroundColor Gray
     }
     Write-Host ''
-    Write-Host '  Как прошить колонку этим файлом:' -ForegroundColor White
-    Write-Host '    1. Запустите ProTalkStationSetup-windows-amd64.exe' -ForegroundColor Gray
-    Write-Host '    2. На шаге «Настройки» нажмите «Выбрать station-*.zip» и укажите архив выше' -ForegroundColor Gray
-    Write-Host '    (либо оставьте архив вместе с SHA256SUMS в папке с .exe — установщик подхватит его сам)' -ForegroundColor DarkGray
+    Write-Host '  How to flash this archive:' -ForegroundColor White
+    Write-Host '    1. Run ProTalkStationSetup-windows-amd64.exe' -ForegroundColor Gray
+    Write-Host '    2. On Settings step, click "Select station-*.zip" and pick the archive above' -ForegroundColor Gray
+    Write-Host '       (or keep station-*.zip + SHA256SUMS next to the .exe for auto-detect)' -ForegroundColor DarkGray
     Write-Host ''
 } finally {
     Restore-ScopedEnv
