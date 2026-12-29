@@ -17,6 +17,9 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use tokio::task::JoinHandle;
 
+#[path = "stereo_check_mp3.rs"]
+mod stereo_check_mp3;
+
 const TARGET_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 const BYTES_PER_SEC: f64 = (TARGET_RATE as usize * CHANNELS * 2) as f64;
@@ -769,7 +772,7 @@ async fn stream_mp3(
     let mut initial_resp = match source {
         Some((http, url, allowed)) => open_stream_response(http, url, allowed, None).await?,
         None => reqwest::Response::from(axum::http::Response::new(
-            &include_bytes!("../assets/stereo-check.mp3")[..]
+            stereo_check_mp3::STEREO_CHECK_MP3
         )),
     };
     let content_len = initial_resp.content_length().unwrap_or(0);
@@ -1041,7 +1044,7 @@ mod tests {
 
     #[test]
     fn channel_check_has_separate_quiet_left_then_right_notes() {
-        let mut bytes = &include_bytes!("../assets/stereo-check.mp3")[..];
+        let mut bytes = stereo_check_mp3::STEREO_CHECK_MP3;
         bytes = &bytes[nanomp3::id3v2_len(bytes)..];
         let mut decoder = Box::new(nanomp3::Decoder::new());
         let mut pcm = vec![0.0; nanomp3::MAX_SAMPLES_PER_FRAME];

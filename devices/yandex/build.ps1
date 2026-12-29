@@ -120,6 +120,10 @@ sys.exit(subprocess.call(command + args))
 
     $builds = @()
     $coreAssets = @()
+    $hasCargoLock = Test-Path -LiteralPath (Join-Path $workspace 'Cargo.lock') -PathType Leaf
+    if (-not $hasCargoLock) {
+        Write-Warning "jarvis/Cargo.lock not found; building without --locked to generate it."
+    }
     foreach ($arch in $arches) {
         $target = $targets[$arch]
         $key = $target.Rust.Replace('-', '_')
@@ -151,7 +155,11 @@ sys.exit(subprocess.call(command + args))
             Set-BuildEnv "BINDGEN_EXTRA_CLANG_ARGS_$key" ("-nostdinc " + ($flags -join ' '))
         }
 
-        $cargoArgs = 'build', '--locked', '--release', '--target', $target.Rust
+        $cargoArgs = @('build')
+        if ($hasCargoLock) {
+            $cargoArgs += '--locked'
+        }
+        $cargoArgs += '--release', '--target', $target.Rust
         Push-Location -LiteralPath $workspace
         try {
             Invoke-BuildTool cargo @cargoArgs -p jarvis

@@ -109,6 +109,58 @@ function Invoke-External([string]$File, [string[]]$Arguments) {
     }
 }
 
+function Invoke-CaptureNative([string]$File, [string]$ArgString) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $File
+    $psi.Arguments = $ArgString
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        $null = $proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(15000)) {
+            try { $proc.Kill() } catch {}
+            return @{
+                ExitCode = -2
+                StdOut   = ''
+                StdErr   = ''
+                Text     = ''
+                Error    = 'Timed out after 15s'
+            }
+        }
+        $null = $stdoutTask.Wait(5000)
+        $null = $stderrTask.Wait(5000)
+        $stdout = if ($stdoutTask.Status -eq 'RanToCompletion') { "$($stdoutTask.Result)".Trim() } else { '' }
+        $stderr = if ($stderrTask.Status -eq 'RanToCompletion') { "$($stderrTask.Result)".Trim() } else { '' }
+        $parts = @()
+        if ($stdout) { $parts += $stdout }
+        if ($stderr) { $parts += $stderr }
+        return @{
+            ExitCode = $proc.ExitCode
+            StdOut   = $stdout
+            StdErr   = $stderr
+            Text     = ($parts -join "`n").Trim()
+            Error    = ''
+        }
+    } catch {
+        return @{
+            ExitCode = -1
+            StdOut   = ''
+            StdErr   = ''
+            Text     = ''
+            Error    = $_.Exception.Message
+        }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 function Update-SessionPath {
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -116,19 +168,10 @@ function Update-SessionPath {
     $extraDirs = @()
 
     if ($env:LOCALAPPDATA) {
-        $pyRoot = Join-Path $env:LOCALAPPDATA 'Programs\Python'
-        if (Test-Path -LiteralPath $pyRoot -PathType Container) {
-            Get-ChildItem -LiteralPath $pyRoot -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending |
-                ForEach-Object { $priorityDirs += $_.FullName }
-        }
         $extraDirs += (Join-Path $env:LOCALAPPDATA 'Programs\nodejs')
         $extraDirs += (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links')
     }
     if ($env:ProgramFiles) {
-        Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending |
-            ForEach-Object { $priorityDirs += $_.FullName }
         $extraDirs += (Join-Path $env:ProgramFiles 'nodejs')
         $extraDirs += (Join-Path $env:ProgramFiles 'CMake\bin')
         $extraDirs += (Join-Path $env:ProgramFiles 'LLVM\bin')
@@ -140,6 +183,11 @@ function Update-SessionPath {
     }
     if ($env:USERPROFILE) {
         $extraDirs += (Join-Path $env:USERPROFILE '.cargo\bin')
+    }
+
+    $detectedPyDir = Find-Python3Dir
+    if ($detectedPyDir) {
+        $priorityDirs += $detectedPyDir
     }
 
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -168,8 +216,12 @@ function Update-SessionPath {
     $env:Path = $result -join ';'
 }
 
+function Get-FirstCommand([string]$Name) {
+    return (Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+
 function Test-HasWinget {
-    return $null -ne (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue)
+    return $null -ne (Get-FirstCommand 'winget')
 }
 
 function Install-WingetPackage([string]$PackageId, [string]$DisplayName) {
@@ -200,7 +252,7 @@ function Install-WingetPackage([string]$PackageId, [string]$DisplayName) {
 }
 
 function Get-InstalledNodeVersion {
-    $cmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
+    $cmd = Get-FirstCommand 'node'
     if (-not $cmd) { return $null }
     try {
         $out = (& $cmd.Source -v 2>$null | Select-Object -First 1)
@@ -234,7 +286,7 @@ function Ensure-NodeJs {
 }
 
 function Get-InstalledRustVersion {
-    $cmd = Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue
+    $cmd = Get-FirstCommand 'rustc'
     if (-not $cmd) { return $null }
     try {
         $out = (& $cmd.Source -V 2>$null | Select-Object -First 1)
@@ -253,7 +305,7 @@ function Ensure-RustAndTargets([string[]]$Arches) {
     if (-not $ver -or $ver -lt $MinRustVersion) {
         if ($ver) {
             Write-Warn "Found Rust $ver, required >= $MinRustVersion."
-            $rustup = Get-Command rustup -CommandType Application -ErrorAction SilentlyContinue
+            $rustup = Get-FirstCommand 'rustup'
             if ($rustup -and -not $SkipToolInstall) {
                 Write-Info 'Updating Rust toolchain (rustup update stable)...'
                 Invoke-External $rustup.Source @('update', 'stable')
@@ -277,7 +329,7 @@ function Ensure-RustAndTargets([string[]]$Arches) {
     }
     Write-Ok "Rust $ver"
 
-    $rustupCmd = Get-Command rustup -CommandType Application -ErrorAction SilentlyContinue
+    $rustupCmd = Get-FirstCommand 'rustup'
     if (-not $rustupCmd) {
         throw 'rustup was not found in PATH. Cannot install ARM cross-compilation targets.'
     }
@@ -311,50 +363,181 @@ function Ensure-RustAndTargets([string[]]$Arches) {
 
 function Ensure-CommandTool([string]$CommandName, [string]$WingetId, [string]$DisplayName) {
     Update-SessionPath
-    $cmd = Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue
+    $cmd = Get-FirstCommand $CommandName
     if ($cmd) {
         Write-Ok "$DisplayName ($($cmd.Source))"
         return
     }
     Write-Warn "$DisplayName ($CommandName) was not found."
     Install-WingetPackage $WingetId $DisplayName
-    $cmd = Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue
+    $cmd = Get-FirstCommand $CommandName
     if (-not $cmd) {
         throw "$DisplayName was not found in PATH after installation. Close this window and run build-firmware.bat again."
     }
     Write-Ok "$DisplayName ($($cmd.Source))"
 }
 
-function Test-WorkingPython {
-    $cmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $cmd) { return $false }
-    if ($cmd.Source -like '*\WindowsApps\python.exe') { return $false }
-    $prevPref = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $out = (& $cmd.Source --version 2>&1 | Select-Object -First 1)
-        return ($LASTEXITCODE -eq 0 -and $out -match 'Python\s+3\.')
-    } catch {
-        return $false
-    } finally {
-        $ErrorActionPreference = $prevPref
+function Get-Python3Version([string]$ExePath) {
+    if (-not $ExePath) { return $null }
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf -ErrorAction SilentlyContinue)) { return $null }
+    if ($ExePath -like '*\WindowsApps\python*.exe') { return $null }
+    $res = Invoke-CaptureNative $ExePath '--version'
+    if ($res.ExitCode -eq 0 -and $res.Text -match 'Python\s+(3\.\d+(?:\.\d+)?)') {
+        try {
+            return [version]$Matches[1]
+        } catch {
+            return [version]'3.0.0'
+        }
     }
+    return $null
+}
+
+function Find-Python3Dir {
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+
+    $allPython = @(Get-Command python -All -CommandType Application -ErrorAction SilentlyContinue)
+    foreach ($p in $allPython) {
+        if ($p.Source -and ($p.Source -notlike '*\WindowsApps\python*.exe')) {
+            $candidates.Add((Split-Path -Parent $p.Source))
+        }
+    }
+
+    $pyLaunchers = New-Object 'System.Collections.Generic.List[string]'
+    $pyCmd = Get-FirstCommand 'py'
+    if ($pyCmd) { $pyLaunchers.Add($pyCmd.Source) }
+    if ($env:WINDIR) { $pyLaunchers.Add((Join-Path $env:WINDIR 'py.exe')) }
+    if ($env:LOCALAPPDATA) { $pyLaunchers.Add((Join-Path $env:LOCALAPPDATA 'Programs\Python\Launcher\py.exe')) }
+
+    foreach ($launcher in $pyLaunchers) {
+        if (-not $launcher -or -not (Test-Path -LiteralPath $launcher -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
+        $res = Invoke-CaptureNative $launcher '-3 -c "import os,sys; print(os.path.dirname(sys.executable))"'
+        if ($res.ExitCode -eq 0 -and $res.StdOut) {
+            $firstLine = ($res.StdOut -split '\r?\n')[0].Trim()
+            if ($firstLine) {
+                $candidates.Add($firstLine)
+            }
+        }
+    }
+
+    foreach ($regRoot in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore', 'HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore')) {
+        if (Test-Path -LiteralPath $regRoot) {
+            Get-ChildItem -LiteralPath $regRoot -ErrorAction SilentlyContinue |
+                ForEach-Object {
+                    $ip = Join-Path $_.PSPath 'InstallPath'
+                    if (Test-Path -LiteralPath $ip) {
+                        $key = Get-Item -LiteralPath $ip -ErrorAction SilentlyContinue
+                        if ($key) {
+                            $defVal = $key.GetValue('')
+                            if ($defVal) { $candidates.Add("$defVal".TrimEnd('\')) }
+                            $exeVal = $key.GetValue('ExecutablePath')
+                            if ($exeVal) { $candidates.Add((Split-Path -Parent "$exeVal")) }
+                        }
+                    }
+                }
+        }
+    }
+
+    foreach ($uninstRoot in @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    )) {
+        if (-not (Test-Path -LiteralPath $uninstRoot)) { continue }
+        Get-ChildItem -LiteralPath $uninstRoot -ErrorAction SilentlyContinue | ForEach-Object {
+            $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+            if ($props -and $props.DisplayName -and ($props.DisplayName -like 'Python 3*')) {
+                if ($props.InstallLocation) { $candidates.Add("$($props.InstallLocation)".TrimEnd('\')) }
+                if ($props.DisplayIcon) {
+                    $iconPath = ("$($props.DisplayIcon)" -split ',')[0].Trim().Trim('"')
+                    if ($iconPath -and (Test-Path -LiteralPath $iconPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+                        $candidates.Add((Split-Path -Parent $iconPath))
+                    }
+                }
+            }
+        }
+    }
+
+    $searchBases = New-Object 'System.Collections.Generic.List[string]'
+    if ($env:LOCALAPPDATA) {
+        $searchBases.Add((Join-Path $env:LOCALAPPDATA 'Programs\Python'))
+        $searchBases.Add((Join-Path $env:LOCALAPPDATA 'Python'))
+    }
+    if ($env:ProgramFiles) { $searchBases.Add($env:ProgramFiles) }
+    if (${env:ProgramFiles(x86)}) { $searchBases.Add(${env:ProgramFiles(x86)}) }
+    $searchBases.Add('C:\')
+
+    foreach ($base in $searchBases) {
+        if ($base -and (Test-Path -LiteralPath $base -PathType Container)) {
+            Get-ChildItem -LiteralPath $base -Directory -Filter 'Python*' -ErrorAction SilentlyContinue |
+                ForEach-Object { $candidates.Add($_.FullName) }
+            Get-ChildItem -LiteralPath $base -Directory -Filter 'pythoncore-3*' -ErrorAction SilentlyContinue |
+                ForEach-Object { $candidates.Add($_.FullName) }
+        }
+    }
+
+    if ($env:LOCALAPPDATA) {
+        $wingetPkgs = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+        if (Test-Path -LiteralPath $wingetPkgs -PathType Container) {
+            Get-ChildItem -LiteralPath $wingetPkgs -Directory -Filter 'Python*' -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem -LiteralPath $_.FullName -Filter 'python.exe' -File -Recurse -ErrorAction SilentlyContinue |
+                    ForEach-Object { $candidates.Add($_.DirectoryName) }
+            }
+        }
+    }
+
+    $checked = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $bestDir = $null
+    $bestVer = $null
+    foreach ($dir in $candidates) {
+        if (-not $dir) { continue }
+        $normDir = $dir.Trim().TrimEnd('\')
+        if (-not $normDir -or -not $checked.Add($normDir)) { continue }
+        $exe = Join-Path $normDir 'python.exe'
+        $ver = Get-Python3Version $exe
+        if ($ver -and (-not $bestVer -or $ver -gt $bestVer)) {
+            $bestVer = $ver
+            $bestDir = $normDir
+        }
+    }
+    return $bestDir
+}
+
+function Test-WorkingPython {
+    $cmd = Get-FirstCommand 'python'
+    if (-not $cmd) { return $false }
+    return ($null -ne (Get-Python3Version $cmd.Source))
 }
 
 function Ensure-Python3 {
     Update-SessionPath
+    $pyDir = Find-Python3Dir
+    if ($pyDir) {
+        $env:Path = "$pyDir;$env:Path"
+    }
     if (Test-WorkingPython) {
-        $cmd = Get-Command python -CommandType Application
-        Write-Ok "Python 3 ($($cmd.Source))"
+        $cmd = Get-FirstCommand 'python'
+        $ver = Get-Python3Version $cmd.Source
+        Write-Ok "Python $ver ($($cmd.Source))"
         return
     }
     Write-Warn 'Working Python 3 was not found in PATH (ignoring Microsoft Store stub).'
     Install-WingetPackage 'Python.Python.3.12' 'Python 3.12'
+    $pyDir = Find-Python3Dir
+    if ($pyDir) {
+        $env:Path = "$pyDir;$env:Path"
+    }
     if (-not (Test-WorkingPython)) {
+        $foundAll = @(Get-Command python -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+        foreach ($p in $foundAll) {
+            if ($p -like '*\WindowsApps\python*.exe') { continue }
+            $probe = Invoke-CaptureNative $p '--version'
+            Write-Warn "Probe $p -> exit=$($probe.ExitCode) out='$($probe.StdOut)' err='$($probe.StdErr)' ex='$($probe.Error)'"
+        }
         throw 'Python 3 was not found in PATH after installation. Close this window and run build-firmware.bat again.'
     }
-    $cmd = Get-Command python -CommandType Application
-    Write-Ok "Python 3 ($($cmd.Source))"
+    $cmd = Get-FirstCommand 'python'
+    $ver = Get-Python3Version $cmd.Source
+    Write-Ok "Python $ver ($($cmd.Source))"
 }
 
 function Find-LibClangDir {

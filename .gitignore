@@ -13,6 +13,7 @@ seed.json
 *.pcm
 *.mp3
 !/jarvis/core/assets/stereo-check.mp3
+!/devices/yandex/jarvis/core/assets/stereo-check.mp3
 *.zip
 *.tgz
 *.bak

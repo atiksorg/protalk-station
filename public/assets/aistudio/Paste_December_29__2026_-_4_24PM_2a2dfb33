@@ -1,0 +1,1134 @@
+
+================================================================
+  ProTalk Station - Windows Firmware Builder (station-*.zip)
+================================================================
+
+Select your Yandex Station model / target architecture:
+
+  [1] armv7 - Station Midi / 32-bit (if installer reported: armv7)
+  [2] arm64 - Lite, Lite 2, Mini 1/2/3/3 Pro, Station 2/3, Street, Fiero
+  [3] Both (arm64 + armv7) - builds both archives [default]
+
+Enter 1, 2, or 3 (press Enter for default 3): 1
+Build version (dev or e.g. 0.11.8) [dev]: dev
+GitHub repo for OTA updates (owner/repo) [atiksorg/protalk-station]:
+
+  [..] Project dir  : C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex
+  [..] Targets      : armv7
+  [..] Version      : dev
+  [..] Repository   : atiksorg/protalk-station
+  [..] Output dir   : C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\build\release
+
+>>> Step 1/3 - Checking and installing tools (Node.js, Rust, Zig, CMake, Ninja, Python, LLVM)
+  [OK] Node.js v26.15.1 (required >= 22.17.0)
+  [OK] Rust 1.97.1
+  [OK] Rust target armv7-unknown-linux-musleabihf
+  [OK] Rust target armv7-unknown-linux-gnueabihf
+  [OK] Zig (C:\Users\tiuno\AppData\Local\Microsoft\WinGet\Packages\zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe\zig-x86_64-windows-0.17.1\zig.exe)
+  [OK] CMake (C:\Program Files\CMake\bin\cmake.exe)
+  [OK] Ninja (C:\Users\tiuno\AppData\Local\Microsoft\WinGet\Packages\Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe\ninja.exe)
+  [OK] Python 3.13.2 (C:\Python313\python.exe)
+  [OK] LLVM libclang.dll (C:\Program Files\LLVM\bin)
+
+>>> Step 2/3 - Building speaker web panel UI (Vite + Svelte)
+  [..] Installing npm dependencies (npm install)...
+
+added 47 packages, and audited 48 packages in 10s
+
+10 packages are looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities
+
+> build:panel
+> cd jarvisd/ui && vite build
+
+vite v8.3.8 building ssr environment for production...
+transforming (208) src\routes\connections\[...openKey]\components\ConnectionDialog\PluginSettings.svelte4:12:15 PM [vite-plugin-svelte] src/components/SelectMenu.svelte:211:10 Elements with the 'option' interactive role must have a tabindex value
+https://svelte.dev/e/a11y_interactive_supports_focus
+209:           <div class="sm-grp" role="presentation" aria-hidden="true">{item.text}</div>
+210:         {:else}
+211:           <div id="{uid}-{i}" class="sm-opt" role="option" aria-selected={item.option.selected} aria-disabled={item.off || undefined}
+                     ^
+212:             data-active={i === active ? "" : undefined}
+213:             onpointermove={() => { if (!item.off) active = i; }}
+4:12:15 PM [vite-plugin-svelte] src/components/SelectMenu.svelte:211:10 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+209:           <div class="sm-grp" role="presentation" aria-hidden="true">{item.text}</div>
+210:         {:else}
+211:           <div id="{uid}-{i}" class="sm-opt" role="option" aria-selected={item.option.selected} aria-disabled={item.off || undefined}
+                     ^
+212:             data-active={i === active ? "" : undefined}
+213:             onpointermove={() => { if (!item.off) active = i; }}
+transforming (218) src\components\SelectMenu.svelte4:12:15 PM [vite-plugin-svelte] src/components/Shell/Shell.svelte:336:18 Unused CSS selector ".phone-dock button"
+https://svelte.dev/e/css_unused_selector
+334:     .phone-dock {position:fixed;z-index:45;bottom:max(10px,env(safe-area-inset-bottom));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));max-width:510px;margin:auto;border-radius:21px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:rgb(37 37 44 / .64);-webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(22px) saturate(165%);border:1px solid #ffffff20;box-shadow:0 8px 26px #0004,inset 0 1px #ffffff0a;padding:4px;transition:transform .22s ease,opacity .2s ease}
+335:     .phone-dock.dock-hidden {transform:translateY(calc(100% + 28px));opacity:0;pointer-events:none}
+336:     .phone-dock a,.phone-dock button {min-width:0;display:flex;flex-direction:column;gap:4px;justify-content:center;align-items:center;border-radius:16px;min-height:54px;background:transparent;border:none;text-decoration:none;color:var(--fg2);font:650 clamp(9px,2.7vw,12px)/1.3 var(--sans);padding:0}
+                                         ^
+337:     .phone-dock :global(.ic) {width:22px;height:22px}
+338:     .phone-dock a {position:relative}
+transforming (244) src\components\ServiceEditor\HomeAssistant.svelte4:12:15 PM [vite-plugin-svelte] src/components/Fold.svelte:5:21 This reference only captures the initial value of `key`. Did you mean to reference it inside a closure instead?
+https://svelte.dev/e/state_referenced_locally
+3:   let { title, count = "", note = "", icon = "", key = "", open = false, force = false, kind = "card", id = undefined, onchange, children } = $props();
+4:
+5:   const storageKey = key && "yajarvis.fold." + key;
+                           ^
+6:   function stored() {
+7:     try {
+4:12:15 PM [vite-plugin-svelte] src/components/Fold.svelte:5:47 This reference only captures the initial value of `key`. Did you mean to reference it inside a closure instead?
+https://svelte.dev/e/state_referenced_locally
+3:   let { title, count = "", note = "", icon = "", key = "", open = false, force = false, kind = "card", id = undefined, onchange, children } = $props();
+4:
+5:   const storageKey = key && "yajarvis.fold." + key;
+                                                     ^
+6:   function stored() {
+7:     try {
+✓ 360 modules transformed.
+computing gzip size...
+../../build/ui/panel-kit/output/server/.vite/manifest.json                                      14.30 kB │ gzip:  1.79 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/manrope-cyrillic.DfGDO6bq.woff2    14.35 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/manrope-latin.B6Sd7_ZV.woff2       24.53 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.d68nwuIm.css                  0.14 kB │ gzip:  0.12 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.Cgi4uPJE.css                  1.73 kB │ gzip:  0.77 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.C2hKGR9P.css                  1.74 kB │ gzip:  0.78 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.CRuFqiSY.css                  2.02 kB │ gzip:  0.80 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.kCY8Jdd_.css                  2.77 kB │ gzip:  1.05 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.8SXsiGVR.css                  3.01 kB │ gzip:  1.03 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/HomeAssistant.CGGAx46n.css          3.52 kB │ gzip:  0.99 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/Plugins.p7nqgg7W.css                4.47 kB │ gzip:  1.25 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.Du-BtdP9.css                  5.68 kB │ gzip:  1.63 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.B4rYfJvZ.css                  6.11 kB │ gzip:  1.84 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.Czy643Jn.css                  6.32 kB │ gzip:  1.93 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/OutputPicker.7gBq-WUC.css           8.42 kB │ gzip:  1.89 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/Training.DQ8ibAjj.css              12.19 kB │ gzip:  3.02 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/ServiceEditor.BP8Hw50w.css         14.83 kB │ gzip:  3.45 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.DBMYvxjm.css                 25.15 kB │ gzip:  4.61 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.EzkYAq8a.css                 33.22 kB │ gzip:  6.97 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_page.VjQ_1Qwq.css                 48.21 kB │ gzip:  7.92 kB
+../../build/ui/panel-kit/output/server/_app/immutable/assets/_layout.D32ahTXJ.css              140.17 kB │ gzip: 28.84 kB
+../../build/ui/panel-kit/output/server/entries/pages/_layout.js                                  0.09 kB │ gzip:  0.10 kB │ map:   0.19 kB
+../../build/ui/panel-kit/output/server/chunks/house.js                                           0.15 kB │ gzip:  0.14 kB │ map:   0.25 kB
+../../build/ui/panel-kit/output/server/chunks/index-server2.js                                   0.21 kB │ gzip:  0.15 kB │ map:   0.78 kB
+../../build/ui/panel-kit/output/server/chunks/panelContext.js                                    0.23 kB │ gzip:  0.17 kB │ map:   0.28 kB
+../../build/ui/panel-kit/output/server/entries/pages/plugins/_page.svelte.js                     0.25 kB │ gzip:  0.18 kB │ map:   0.28 kB
+../../build/ui/panel-kit/output/server/env.js                                                    0.30 kB │ gzip:  0.19 kB │ map:   0.57 kB
+../../build/ui/panel-kit/output/server/entries/pages/training/_page.svelte.js                    0.30 kB │ gzip:  0.20 kB │ map:   0.50 kB
+../../build/ui/panel-kit/output/server/chunks/wizard.js                                          0.31 kB │ gzip:  0.20 kB │ map:   0.50 kB
+../../build/ui/panel-kit/output/server/chunks/index-server.js                                    0.42 kB │ gzip:  0.26 kB │ map:   1.64 kB
+../../build/ui/panel-kit/output/server/entries/fallbacks/error.svelte.js                         0.43 kB │ gzip:  0.27 kB │ map:   0.47 kB
+../../build/ui/panel-kit/output/server/entries/pages/plugins/_plugin_/_page.svelte.js            0.46 kB │ gzip:  0.26 kB │ map:   0.45 kB
+../../build/ui/panel-kit/output/server/chunks/SettingRange.js                                    0.60 kB │ gzip:  0.37 kB │ map:   1.50 kB
+../../build/ui/panel-kit/output/server/chunks/functions.js                                       0.62 kB │ gzip:  0.36 kB │ map:   0.96 kB
+../../build/ui/panel-kit/output/server/chunks/navigation.js                                      0.64 kB │ gzip:  0.30 kB │ map:   1.22 kB
+../../build/ui/panel-kit/output/server/chunks/drafts.js                                          0.71 kB │ gzip:  0.47 kB │ map:   1.28 kB
+../../build/ui/panel-kit/output/server/chunks/logs.js                                            0.87 kB │ gzip:  0.48 kB │ map:   1.56 kB
+../../build/ui/panel-kit/output/server/chunks/paths.js                                           0.90 kB │ gzip:  0.48 kB │ map:   1.65 kB
+../../build/ui/panel-kit/output/server/chunks/state.js                                           0.93 kB │ gzip:  0.38 kB │ map:   2.32 kB
+../../build/ui/panel-kit/output/server/entries/pages/connections/_...openKey_/_page.svelte.js    1.70 kB │ gzip:  0.75 kB │ map:   6.50 kB
+../../build/ui/panel-kit/output/server/index.js                                                  2.25 kB │ gzip:  0.90 kB │ map:   3.33 kB
+../../build/ui/panel-kit/output/server/chunks/SettingSelect.js                                   2.89 kB │ gzip:  1.19 kB │ map:   4.85 kB
+../../build/ui/panel-kit/output/server/entries/pages/console/_page.svelte.js                     3.57 kB │ gzip:  1.41 kB │ map:  45.36 kB
+../../build/ui/panel-kit/output/server/chunks/markdown.js                                        4.52 kB │ gzip:  1.53 kB │ map:   9.27 kB
+../../build/ui/panel-kit/output/server/chunks/OutputPicker.js                                    5.00 kB │ gzip:  1.52 kB │ map:  35.93 kB
+../../build/ui/panel-kit/output/server/entries/pages/logs/_page.svelte.js                        5.26 kB │ gzip:  2.21 kB │ map:  13.10 kB
+../../build/ui/panel-kit/output/server/chunks/preferences.js                                     5.69 kB │ gzip:  2.22 kB │ map:   7.87 kB
+../../build/ui/panel-kit/output/server/entries/pages/characters/_page.svelte.js                  7.33 kB │ gzip:  2.78 kB │ map:  11.52 kB
+../../build/ui/panel-kit/output/server/chunks/plugins.js                                         7.74 kB │ gzip:  3.18 kB │ map:  21.02 kB
+../../build/ui/panel-kit/output/server/entries/pages/charts/_page.svelte.js                     10.07 kB │ gzip:  3.76 kB │ map:  18.95 kB
+../../build/ui/panel-kit/output/server/chunks/player.js                                         11.68 kB │ gzip:  4.19 kB │ map:  31.94 kB
+../../build/ui/panel-kit/output/server/entries/pages/memory/_page.svelte.js                     19.16 kB │ gzip:  5.45 kB │ map:  32.09 kB
+../../build/ui/panel-kit/output/server/entries/pages/security/_page.svelte.js                   23.38 kB │ gzip:  6.72 kB │ map:  36.75 kB
+../../build/ui/panel-kit/output/server/chunks/server-errors.js                                  23.97 kB │ gzip:  4.49 kB │ map:  34.74 kB
+../../build/ui/panel-kit/output/server/chunks/Plugins2.js                                       24.44 kB │ gzip:  6.92 kB │ map:  41.32 kB
+../../build/ui/panel-kit/output/server/chunks/HomeAssistant.js                                  28.20 kB │ gzip:  7.35 kB │ map:  50.14 kB
+../../build/ui/panel-kit/output/server/entries/pages/_layout.svelte.js                          32.23 kB │ gzip:  8.94 kB │ map:  75.13 kB
+../../build/ui/panel-kit/output/server/chunks/core.js                                           33.28 kB │ gzip: 12.03 kB │ map:  66.48 kB
+../../build/ui/panel-kit/output/server/chunks/server.js                                         47.51 kB │ gzip: 13.07 kB │ map: 154.22 kB
+../../build/ui/panel-kit/output/server/remote-entry.js                                          54.64 kB │ gzip: 11.92 kB │ map:  90.39 kB
+../../build/ui/panel-kit/output/server/entries/pages/player/_page.svelte.js                     63.77 kB │ gzip: 13.47 kB │ map: 128.90 kB
+../../build/ui/panel-kit/output/server/entries/pages/_page.svelte.js                            75.62 kB │ gzip: 18.68 kB │ map: 150.96 kB
+../../build/ui/panel-kit/output/server/chunks/Training.js                                       76.49 kB │ gzip: 20.65 kB │ map: 143.45 kB
+../../build/ui/panel-kit/output/server/entries/pages/profiles/_id_/_page.svelte.js              88.12 kB │ gzip: 23.37 kB │ map: 148.68 kB
+../../build/ui/panel-kit/output/server/chunks/internal.js                                       90.04 kB │ gzip: 24.70 kB │ map: 196.54 kB
+../../build/ui/panel-kit/output/server/chunks/instance.js                                      118.94 kB │ gzip: 32.37 kB │ map: 242.20 kB
+../../build/ui/panel-kit/output/server/entries/pages/speaker/_page.svelte.js                   137.27 kB │ gzip: 32.22 kB │ map: 208.68 kB
+../../build/ui/panel-kit/output/server/chunks/ServiceEditor.js                                 144.72 kB │ gzip: 32.99 kB │ map: 228.91 kB
+../../build/ui/panel-kit/output/server/entries/pages/home-assistant/_page.svelte.js            182.01 kB │ gzip: 42.25 kB │ map: 366.79 kB
+
+✓ built in 1.52s
+Analysing routes
+Building app
+vite v8.3.8 building client environment for production...
+transforming (272) src\routes\security\components\Backup\Backup.svelte4:12:17 PM [vite-plugin-svelte] src/components/SelectMenu.svelte:211:10 Elements with the 'option' interactive role must have a tabindex value
+https://svelte.dev/e/a11y_interactive_supports_focus
+209:           <div class="sm-grp" role="presentation" aria-hidden="true">{item.text}</div>
+210:         {:else}
+211:           <div id="{uid}-{i}" class="sm-opt" role="option" aria-selected={item.option.selected} aria-disabled={item.off || undefined}
+                     ^
+212:             data-active={i === active ? "" : undefined}
+213:             onpointermove={() => { if (!item.off) active = i; }}
+4:12:17 PM [vite-plugin-svelte] src/components/SelectMenu.svelte:211:10 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+209:           <div class="sm-grp" role="presentation" aria-hidden="true">{item.text}</div>
+210:         {:else}
+211:           <div id="{uid}-{i}" class="sm-opt" role="option" aria-selected={item.option.selected} aria-disabled={item.off || undefined}
+                     ^
+212:             data-active={i === active ? "" : undefined}
+213:             onpointermove={() => { if (!item.off) active = i; }}
+4:12:17 PM [vite-plugin-svelte] src/components/Shell/Shell.svelte:336:18 Unused CSS selector ".phone-dock button"
+https://svelte.dev/e/css_unused_selector
+334:     .phone-dock {position:fixed;z-index:45;bottom:max(10px,env(safe-area-inset-bottom));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));max-width:510px;margin:auto;border-radius:21px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:rgb(37 37 44 / .64);-webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(22px) saturate(165%);border:1px solid #ffffff20;box-shadow:0 8px 26px #0004,inset 0 1px #ffffff0a;padding:4px;transition:transform .22s ease,opacity .2s ease}
+335:     .phone-dock.dock-hidden {transform:translateY(calc(100% + 28px));opacity:0;pointer-events:none}
+336:     .phone-dock a,.phone-dock button {min-width:0;display:flex;flex-direction:column;gap:4px;justify-content:center;align-items:center;border-radius:16px;min-height:54px;background:transparent;border:none;text-decoration:none;color:var(--fg2);font:650 clamp(9px,2.7vw,12px)/1.3 var(--sans);padding:0}
+                                         ^
+337:     .phone-dock :global(.ic) {width:22px;height:22px}
+338:     .phone-dock a {position:relative}
+transforming (331) src\components\ServiceEditor\HomeAssistant.svelte4:12:17 PM [vite-plugin-svelte] src/components/Fold.svelte:5:21 This reference only captures the initial value of `key`. Did you mean to reference it inside a closure instead?
+https://svelte.dev/e/state_referenced_locally
+3:   let { title, count = "", note = "", icon = "", key = "", open = false, force = false, kind = "card", id = undefined, onchange, children } = $props();
+4:
+5:   const storageKey = key && "yajarvis.fold." + key;
+                           ^
+6:   function stored() {
+7:     try {
+4:12:17 PM [vite-plugin-svelte] src/components/Fold.svelte:5:47 This reference only captures the initial value of `key`. Did you mean to reference it inside a closure instead?
+https://svelte.dev/e/state_referenced_locally
+3:   let { title, count = "", note = "", icon = "", key = "", open = false, force = false, kind = "card", id = undefined, onchange, children } = $props();
+4:
+5:   const storageKey = key && "yajarvis.fold." + key;
+                                                     ^
+6:   function stored() {
+7:     try {
+✓ 421 modules transformed.
+computing gzip size...
+../../build/ui/panel-kit/output/client/_app/version.json                                        0.02 kB │ gzip:  0.04 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/manrope-cyrillic.DfGDO6bq.woff2   14.35 kB
+../../build/ui/panel-kit/output/client/.vite/manifest.json                                     17.86 kB │ gzip:  2.21 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/manrope-latin.B6Sd7_ZV.woff2      24.53 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/5.d68nwuIm.css                     0.14 kB │ gzip:  0.12 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/3.Cgi4uPJE.css                     1.73 kB │ gzip:  0.77 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/4.C2hKGR9P.css                     1.74 kB │ gzip:  0.78 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/8.CRuFqiSY.css                     2.02 kB │ gzip:  0.80 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/6.kCY8Jdd_.css                     2.77 kB │ gzip:  1.05 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/9.8SXsiGVR.css                     3.01 kB │ gzip:  1.03 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/HomeAssistant.CGGAx46n.css         3.52 kB │ gzip:  0.99 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/Plugins.p7nqgg7W.css               4.47 kB │ gzip:  1.25 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/14.Du-BtdP9.css                    5.68 kB │ gzip:  1.63 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/15.B4rYfJvZ.css                    6.11 kB │ gzip:  1.84 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/Wizard.D7vfSbzG.css                6.21 kB │ gzip:  1.85 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/13.Czy643Jn.css                    6.32 kB │ gzip:  1.93 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/OutputPicker.7gBq-WUC.css          8.42 kB │ gzip:  1.89 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/Training.DQ8ibAjj.css             12.19 kB │ gzip:  3.02 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/ServiceEditor.BP8Hw50w.css        14.83 kB │ gzip:  3.45 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/2.DBMYvxjm.css                    25.15 kB │ gzip:  4.61 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/10.CPF3Zozs.css                   36.74 kB │ gzip:  7.55 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/7.VjQ_1Qwq.css                    48.21 kB │ gzip:  7.92 kB
+../../build/ui/panel-kit/output/client/_app/immutable/assets/0.D32ahTXJ.css                   140.17 kB │ gzip: 28.84 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/eERJ2Q8b.js                        0.02 kB │ gzip:  0.04 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/C3Hdbt0D.js                        0.03 kB │ gzip:  0.05 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/D_OIl7vP.js                        0.05 kB │ gzip:  0.06 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/ochivD9S.js                        0.06 kB │ gzip:  0.07 kB
+../../build/ui/panel-kit/output/client/_app/immutable/entry/payload.DSmR2FwN.js                 0.06 kB │ gzip:  0.07 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/B1_ljVQs.js                        0.08 kB │ gzip:  0.09 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/11.DrfPO2S8.js                      0.14 kB │ gzip:  0.12 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/Ch_EZxwg.js                        0.15 kB │ gzip:  0.14 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/16.DmjwI89y.js                      0.24 kB │ gzip:  0.19 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/D7n8-WWF.js                        0.28 kB │ gzip:  0.24 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/1.CM_Orp5O.js                       0.35 kB │ gzip:  0.25 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/12.CVDqGq_9.js                      0.38 kB │ gzip:  0.24 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/C7Qg1qk9.js                        0.54 kB │ gzip:  0.36 kB
+../../build/ui/panel-kit/output/client/_app/immutable/entry/start.66I-Gn2w.js                   0.54 kB │ gzip:  0.31 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/Dzx8AP0g.js                        0.54 kB │ gzip:  0.32 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/qaLFLa-a.js                        0.92 kB │ gzip:  0.57 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/CUXSPbZo.js                        1.05 kB │ gzip:  0.59 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/Beqi9dRN.js                        1.32 kB │ gzip:  0.65 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/DclECHGd.js                        1.63 kB │ gzip:  0.83 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/Dq3d1CHZ.js                        2.35 kB │ gzip:  1.22 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/Wit6ysHV.js                        2.55 kB │ gzip:  1.11 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/BJqOeF_1.js                        2.75 kB │ gzip:  0.96 kB
+../../build/ui/panel-kit/output/client/_app/immutable/entry/app.CI_4Ul3i.js                     4.39 kB │ gzip:  1.55 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/F9dzo5mN.js                        4.56 kB │ gzip:  2.04 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/5UW7O9MH.js                        4.70 kB │ gzip:  2.00 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/5.DsP2bynD.js                       5.08 kB │ gzip:  2.42 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/8.DdWHdUjE.js                       7.65 kB │ gzip:  3.86 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/3.DfNdrtXr.js                       8.14 kB │ gzip:  3.76 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/4.eW9iiKIK.js                       8.55 kB │ gzip:  4.22 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/CgGrORUP.js                        8.90 kB │ gzip:  3.89 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/DZHqcDmY.js                       11.09 kB │ gzip:  4.85 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/CxEDgA96.js                       17.49 kB │ gzip:  5.57 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/9.CvUEKtj6.js                      20.50 kB │ gzip:  7.86 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/6.CHXXATEd.js                      20.52 kB │ gzip:  8.31 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/r5Wk_8lS.js                       22.21 kB │ gzip:  7.82 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/DSkkELSd.js                       22.61 kB │ gzip:  8.59 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/WeL__h-7.js                       23.88 kB │ gzip:  9.91 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/BIPOGpgn.js                       24.65 kB │ gzip:  9.35 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/14.teoT6NHA.js                     25.62 kB │ gzip:  9.15 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/DxrI8fRn.js                       31.97 kB │ gzip: 10.96 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/DW4zl2ne.js                       40.77 kB │ gzip: 14.99 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/0.Bb2RaMPm.js                      45.98 kB │ gzip: 17.51 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/C4xMo6Dj.js                       51.49 kB │ gzip: 19.75 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/_8MvTrRQ.js                       69.57 kB │ gzip: 25.60 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/2.DiUoyqMh.js                      76.91 kB │ gzip: 26.56 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/13.Cf3eajXz.js                     84.41 kB │ gzip: 28.81 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/10.-7NJo4sL.js                     95.84 kB │ gzip: 28.66 kB
+../../build/ui/panel-kit/output/client/_app/immutable/chunks/DLRosKDf.js                      110.65 kB │ gzip: 34.46 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/15.CdGM1dlW.js                    125.50 kB │ gzip: 39.48 kB
+../../build/ui/panel-kit/output/client/_app/immutable/nodes/7.PDWM1xqH.js                     191.42 kB │ gzip: 58.51 kB
+
+✓ built in 1.48s
+
+Run npm run preview to preview your production build locally.
+
+> Using @sveltejs/adapter-static
+Wrote site to "C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\build\ui\panel"
+✔ done
+  [OK] Web panel built: C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\build\ui\panel
+
+>>> Step 3/3 - Cross-compiling firmware (armv7) via build.ps1
+  [..] First build may take 5-15 minutes while compiling Rust crates for ARM.
+WARNING: jarvis/Cargo.lock not found; building without --locked to generate it.
+    Updating crates.io index
+     Locking 363 packages to latest Rust 1.97.1 compatible versions
+      Adding base64 v0.22.1 (available: v0.23.1)
+      Adding bcrypt v0.17.1 (available: v0.19.3)
+      Adding generic-array v0.14.7 (available: v0.14.9)
+      Adding getrandom v0.3.4 (available: v0.4.4)
+      Adding hmac v0.12.1 (available: v0.13.0)
+      Adding if-addrs v0.15.0 (available: v0.16.0)
+      Adding jiff v0.2.46 (available: v1.1.1)
+      Adding kem v0.3.0-pre.0 (available: v0.3.0)
+      Adding lua-src v550.0.0 (available: v550.1.1)
+      Adding luajit-src v210.6.6+707c12b (available: v210.7.5+63c8f1a)
+      Adding matchit v0.8.4 (available: v0.8.6)
+      Adding ml-kem v0.2.3 (available: v0.3.8)
+      Adding mlua v0.11.6 (available: v0.12.3)
+      Adding qrcode v0.14.1 (available: v0.15.0)
+      Adding rand_core v0.6.4 (available: v0.10.1)
+      Adding reqwest v0.12.28 (available: v0.13.5)
+      Adding ruzstd v0.8.3 (available: v0.9.1)
+      Adding sha2 v0.10.9 (available: v0.11.3)
+      Adding tokio-tungstenite v0.28.0 (available: v0.30.0)
+      Adding x25519-dalek v2.0.1 (available: v3.0.0)
+      Adding zip v2.6.1 (available: v9.10.1)
+  Downloaded hyper-util v0.1.23
+  Downloaded 1 crate (134.6KiB) in 2.62s
+warning: profile package spec `rquickjs-sys` in profile `release` did not match any packages
+   Compiling proc-macro2 v1.0.113
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling autocfg v1.5.2
+   Compiling typenum v1.20.1
+   Compiling bytes v1.12.2
+   Compiling stable_deref_trait v1.2.1
+   Compiling serde_core v1.0.230
+   Compiling getrandom v0.4.4
+   Compiling shlex v2.0.1
+   Compiling memchr v2.8.4
+   Compiling rand_core v0.10.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling smallvec v1.16.7
+   Compiling litemap v0.8.3
+   Compiling serde v1.0.230
+   Compiling utf_types v1.0.0
+   Compiling writeable v0.6.4
+   Compiling thiserror v2.0.27
+   Compiling icu_normalizer_data v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling cc v1.16.0
+   Compiling percent-encoding v2.3.2
+   Compiling icu_properties_data v2.4.0
+   Compiling pin-project-lite v0.2.19
+   Compiling bitflags v2.13.3
+   Compiling cfg_aliases v0.2.2
+   Compiling subtle v2.6.1
+   Compiling futures-core v0.3.34
+   Compiling hybrid-array v0.4.16
+   Compiling form_urlencoded v1.2.3
+   Compiling itoa v1.0.19
+   Compiling memoffset v0.9.1
+   Compiling nix v0.31.4
+   Compiling substring v1.4.5
+   Compiling chacha20 v0.10.2
+   Compiling slab v0.4.12
+   Compiling zeroize v1.9.2
+   Compiling hashbrown v0.17.2
+   Compiling num-traits v0.2.19
+   Compiling futures-sink v0.3.34
+   Compiling version_check v0.9.5
+   Compiling untrusted v0.9.0
+   Compiling cmov v0.5.4
+   Compiling log v0.4.35
+   Compiling futures-channel v0.3.34
+   Compiling block-buffer v0.12.3
+   Compiling inout v0.2.6
+   Compiling syn v3.0.12
+   Compiling syn v2.0.119
+   Compiling generic-array v0.14.7
+   Compiling ctutils v0.4.9
+   Compiling http v1.6.0
+   Compiling equivalent v1.0.3
+   Compiling futures-task v0.3.34
+   Compiling const-oid v0.10.3
+   Compiling indexmap v2.15.0
+   Compiling futures-io v0.3.34
+   Compiling rustls-pki-types v1.16.0
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling base64 v0.23.1
+   Compiling powerfmt v0.2.1
+   Compiling httparse v1.10.1
+   Compiling time-macros v0.2.32
+   Compiling deranged v0.5.9
+   Compiling cpubits v0.1.1
+   Compiling minimal-lexical v0.2.1
+   Compiling rustls v0.23.49
+   Compiling socket2 v0.6.7
+   Compiling getrandom v0.2.17
+   Compiling errno v0.3.15
+   Compiling mio v1.2.6
+   Compiling crypto-common v0.2.2
+   Compiling rand v0.10.5
+   Compiling signal-hook-registry v1.4.9
+   Compiling crypto-common v0.1.7
+   Compiling http-body v1.1.0
+   Compiling zmij v1.0.23
+   Compiling nom v7.1.3
+   Compiling sync_wrapper v1.0.3
+   Compiling ring v0.17.14
+   Compiling once_cell v1.21.4
+   Compiling sansio v1.0.1
+   Compiling tower-service v0.3.3
+   Compiling tracing-core v0.1.37
+   Compiling base64 v0.22.1
+   Compiling semver v1.0.28
+   Compiling getrandom v0.3.4
+   Compiling serde_json v1.0.157
+   Compiling block-buffer v0.10.4
+   Compiling foldhash v0.2.0
+   Compiling rustc_version v0.4.1
+   Compiling digest v0.11.3
+   Compiling cipher v0.5.3
+   Compiling aead v0.6.1
+   Compiling tracing v0.1.45
+   Compiling md-5 v0.11.0
+   Compiling hmac v0.13.0
+   Compiling sha1 v0.11.0
+   Compiling ctr v0.10.1
+   Compiling time v0.3.55
+   Compiling aes v0.9.4
+   Compiling fnv v1.0.7
+   Compiling byteorder v1.5.1
+   Compiling atomic-waker v1.1.2
+   Compiling pkg-config v0.3.34
+   Compiling ccm v0.6.1
+   Compiling try-lock v0.2.5
+   Compiling data-encoding v2.12.0
+   Compiling lazy_static v1.5.1
+   Compiling zerocopy v0.8.66
+   Compiling want v0.3.2
+   Compiling crc32c v0.6.9
+   Compiling digest v0.10.7
+   Compiling num-integer v0.1.47
+   Compiling simdutf8 v0.1.5
+   Compiling oid-registry v0.8.1
+   Compiling crossbeam-utils v0.8.23
+   Compiling simd-adler32 v0.3.10
+   Compiling crc-catalog v2.5.0
+   Compiling synstructure v0.13.2
+   Compiling httpdate v1.0.4
+   Compiling tower-layer v0.3.3
+   Compiling num-bigint v0.4.8
+   Compiling rusticata-macros v4.1.0
+   Compiling crc v3.4.0
+   Compiling rustc-hash v2.1.5
+   Compiling parking v2.2.1
+   Compiling unicase v2.10.0
+   Compiling crc32fast v1.5.6
+   Compiling synstructure v0.14.0
+   Compiling mime v0.3.18
+   Compiling ipnet v2.12.3
+   Compiling adler2 v2.0.1
+   Compiling event-listener v5.4.2
+   Compiling mime_guess v2.0.5
+   Compiling rand_core v0.9.5
+   Compiling http-body-util v0.1.5
+   Compiling pem v4.0.1
+   Compiling ryu v1.0.23
+   Compiling sonora-simd v0.3.0
+   Compiling which v8.0.7
+   Compiling unicode-xid v0.2.6
+   Compiling event-listener-strategy v0.5.4
+   Compiling miniz_oxide v0.9.1
+   Compiling uuid v1.30.0
+   Compiling webpki-roots v1.0.12
+   Compiling cmake v0.1.58
+   Compiling lua-src v550.0.0
+   Compiling luajit-src v210.6.6+707c12b
+   Compiling quinn-udp v0.6.3
+   Compiling parking_lot_core v0.9.12
+   Compiling yasna v0.6.0
+   Compiling typeid v1.0.3
+   Compiling libopus_sys v0.4.0
+   Compiling mlua-sys v0.10.0
+   Compiling flate2 v1.2.0
+   Compiling sonora-fft v0.3.0
+   Compiling concurrent-queue v2.5.0
+   Compiling sha1 v0.10.7
+   Compiling inout v0.1.4
+   Compiling utf-8 v0.7.6
+   Compiling asn1-rs-derive v0.6.0
+   Compiling asn1-rs-impl v0.2.0
+   Compiling munge_macro v0.4.7
+   Compiling derive_more-impl v2.1.1
+   Compiling hex v0.4.3
+   Compiling scopeguard v1.2.0
+   Compiling rustversion v1.0.23
+   Compiling erased-serde v0.4.12
+   Compiling lock_api v0.4.14
+   Compiling cipher v0.4.4
+   Compiling async-channel v2.5.0
+   Compiling async-broadcast v0.7.2
+   Compiling miniz_oxide v0.8.9
+   Compiling zerofrom-derive v0.1.8
+   Compiling displaydoc v0.2.7
+   Compiling yoke-derive v0.8.4
+   Compiling zerovec-derive v0.11.7
+   Compiling serde_derive v1.0.230
+   Compiling thiserror-impl v2.0.27
+   Compiling tokio-macros v2.7.2
+   Compiling futures-macro v0.3.34
+   Compiling ptr_meta_derive v0.3.2
+   Compiling bytecheck_derive v0.8.3
+   Compiling ptr_meta v0.3.2
+   Compiling munge v0.4.7
+   Compiling tokio v1.55.1
+   Compiling rkyv_derive v0.8.18
+   Compiling rancor v0.1.3
+   Compiling derive_more v2.1.1
+   Compiling async-trait v0.1.95
+   Compiling bytecheck v0.8.3
+   Compiling sonora-common-audio v0.3.0
+   Compiling futures-util v0.3.34
+   Compiling fdeflate v0.3.7
+   Compiling ordered-float v2.10.1
+   Compiling zerofrom v0.1.8
+   Compiling rend v0.5.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling byteorder-lite v0.1.0
+   Compiling zip v2.6.1
+   Compiling yoke v0.8.4
+   Compiling jarvis-chatgpt v0.11.7 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\modules\chatgpt)
+   Compiling rand_chacha v0.9.0
+   Compiling quick-error v2.0.1
+   Compiling pxfm v0.2.5
+   Compiling zune-core v0.5.6
+   Compiling rustls-webpki v0.103.17
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling rtc-crypto v0.21.5
+   Compiling asn1-rs v0.7.2
+   Compiling rcgen v0.14.12
+   Compiling tinystr v0.8.5
+   Compiling icu_locale_core v2.4.0
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling der-parser v10.0.0
+   Compiling rand v0.9.5
+   Compiling moxcms v0.8.2
+   Compiling futures-executor v0.3.34
+   Compiling icu_provider v2.4.0
+   Compiling futures v0.3.34
+   Compiling zune-jpeg v0.5.19
+   Compiling x509-parser v0.18.1
+   Compiling image-webp v0.2.5
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling tungstenite v0.28.0
+   Compiling png v0.18.1
+   Compiling rkyv v0.8.18
+   Compiling sonora-aec3 v0.3.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling serde-value v0.7.0
+   Compiling idna_adapter v1.2.2
+   Compiling jarvis v0.11.7 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\core)
+   Compiling idna v1.1.0
+   Compiling tokio-util v0.7.20
+   Compiling url v2.5.9
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.28.0
+   Compiling parking_lot v0.12.5
+   Compiling blowfish v0.9.1
+   Compiling h2 v0.4.21
+   Compiling tokio-rustls v0.26.6
+   Compiling sonora-ns v0.3.0
+   Compiling rtc-shared v0.21.5
+   Compiling tower-http v0.6.11
+   Compiling axum-core v0.5.6
+   Compiling sha2 v0.10.9
+   Compiling bstr v1.14.0
+   Compiling serde_path_to_error v0.1.20
+   Compiling nanomp3-core v0.2.0
+   Compiling rtc-rtp v0.21.5
+   Compiling rtc-rtcp v0.21.5
+   Compiling rtc-stun v0.21.5
+   Compiling rtc-sctp v0.21.5
+   Compiling rtc-mdns v0.21.5
+   Compiling rtc-dtls v0.21.5
+   Compiling rtc-sdp v0.21.5
+   Compiling either v1.19.0
+   Compiling matchit v0.8.4
+   Compiling rtc-ice v0.21.5
+   Compiling rtc-interceptor v0.21.5
+   Compiling rtc-srtp v0.21.5
+   Compiling rtc-media v0.21.5
+   Compiling rtc-turn v0.21.5
+   Compiling jiff-tzdb v0.1.10
+   Compiling jiff-core v0.1.8
+   Compiling bytemuck v1.25.2
+   Compiling mlua v0.11.6
+   Compiling nanomp3 v0.2.0
+   Compiling image v0.25.10
+   Compiling rtc-datachannel v0.21.5
+   Compiling jarvis-station v0.11.7 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\station-runtime)
+   Compiling jarvis-dsp v0.11.7 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\dsp)
+   Compiling bcrypt v0.17.1
+   Compiling hyper v1.13.1
+   Compiling rtc v0.21.5
+   Compiling jiff v0.2.46
+   Compiling jarvis-plugin-sdk v0.1.0 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\plugin-sdk)
+   Compiling hmac v0.12.1
+   Compiling regex-lite v0.1.9
+   Compiling ruzstd v0.8.3
+   Compiling hyper-util v0.1.23
+   Compiling hyper-rustls v0.27.11
+   Compiling axum v0.8.9
+   Compiling reqwest v0.12.28
+   Compiling webrtc v0.21.5
+   Compiling jarvis-cloud v0.11.7 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\modules\cloud)
+warning: unused doc comment
+    --> core\src\tools.rs:1733:1
+     |
+1733 | / /// Источник по умолчанию — Алиса: плагин нужен, только если его назвали, дали ссылку
+1734 | | /// или просят лайки либо плейлист.
+     | |_----------------------------------^
+     |   |
+     |   rustdoc does not generate documentation for macro invocations
+     |
+     = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+     = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Instant`
+  --> core\src\web\standalone.rs:16:27
+   |
+16 | use std::time::{Duration, Instant};
+   |                           ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `Cloud` is more private than the item `Builtin::Cloud::0`
+   --> core\src\plugins\builtin.rs:155:11
+    |
+155 |     Cloud(Cloud),
+    |           ^^^^^ field `Builtin::Cloud::0` is reachable at visibility `pub(crate)`
+    |
+note: but type `Cloud` is only usable at visibility `pub(self)`
+   --> core\src\plugins\builtin.rs:17:1
+    |
+ 17 | struct Cloud {
+    | ^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: function `follow_log` is never used
+   --> core\src\alice.rs:361:8
+    |
+361 | pub fn follow_log(path: &'static str, on_line: impl Fn(&str) + Send + 'static) {
+    |        ^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `is_factory_midi_running` is never used
+   --> core\src\alice.rs:603:15
+    |
+603 | pub(crate) fn is_factory_midi_running() -> bool {
+    |               ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `gender` is never read
+  --> core\src\bio.rs:85:9
+   |
+82 | pub struct BioAnalysis {
+   |            ----------- field in this struct
+...
+85 |     pub gender: f32,
+   |         ^^^^^^
+   |
+   = note: `BioAnalysis` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `current_routes` is never used
+   --> core\src\bluetooth.rs:481:8
+    |
+481 | pub fn current_routes() -> BtRoutes {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `ask_codex` is never used
+   --> core\src\chatgpt.rs:565:14
+    |
+565 | pub async fn ask_codex(host: &Host, auth: Value, p: &Profile, instructions: &str, text: &str, tools: Option<&T...
+    |              ^^^^^^^^^
+
+warning: function `ask_codex_with_history` is never used
+   --> core\src\chatgpt.rs:569:14
+    |
+569 | pub async fn ask_codex_with_history(host: &Host, auth: Value, p: &Profile, instructions: &str, history: &[crat...
+    |              ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `watch` is never used
+   --> core\src\buttons.rs:582:8
+    |
+582 | pub fn watch(on_reset: impl Fn() + Send + 'static) {
+    |        ^^^^^
+
+warning: function `alarm_ramp_master_pct` is never used
+  --> core\src\speakervol.rs:72:8
+   |
+72 | pub fn alarm_ramp_master_pct(elapsed_s: f64, fade_in_s: u16, target_level: u8) -> i64 {
+   |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `activation_model_dir_in` is never used
+   --> core\src\cmdspot.rs:828:4
+    |
+828 | fn activation_model_dir_in(kind: &str, configs: &[&Path], roots: &[&Path]) -> Option<PathBuf> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `activation_model_dir_for` is never used
+   --> core\src\cmdspot.rs:845:8
+    |
+845 | pub fn activation_model_dir_for(kind: &str) -> Option<PathBuf> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `activation_model_dir` is never used
+   --> core\src\cmdspot.rs:849:8
+    |
+849 | pub fn activation_model_dir() -> Option<PathBuf> {
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: method `add_fact` is never used
+   --> core\src\memory.rs:843:12
+    |
+570 | impl Memory {
+    | ----------- method in this implementation
+...
+843 |     pub fn add_fact(self: &Arc<Self>, fact: &str) {
+    |            ^^^^^^^^
+
+warning: function `provider_label` is never used
+   --> core\src\music.rs:374:4
+    |
+374 | fn provider_label(provider: &MusicProvider) -> String {
+    |    ^^^^^^^^^^^^^^
+
+warning: methods `event`, `play`, `play_liked`, and `play_playlist` are never used
+    --> core\src\music.rs:1165:12
+     |
+ 454 | impl Music {
+     | ---------- methods in this implementation
+...
+1165 |     pub fn event(&self, name: &str, data: Value) {
+     |            ^^^^^
+...
+1611 |     pub async fn play(&self, host: &Host, query: &str, queue: bool) -> String {
+     |                  ^^^^
+...
+1753 |     pub async fn play_liked(&self, host: &Host, shuffle: bool, queue: bool) -> String {
+     |                  ^^^^^^^^^^
+...
+1809 |     pub async fn play_playlist(
+     |                  ^^^^^^^^^^^^^
+
+warning: function `local_name` is never used
+  --> core\src\multiroom\house.rs:95:15
+   |
+95 | pub(crate) fn local_name() -> String {
+   |               ^^^^^^^^^^
+
+warning: function `disconnect_group` is never used
+    --> core\src\multiroom\house.rs:1873:21
+     |
+1873 | pub(crate) async fn disconnect_group(app: &App) -> ResultMsg<String> {
+     |                     ^^^^^^^^^^^^^^^^
+
+warning: function `command` is never used
+    --> core\src\multiroom\house.rs:2945:14
+     |
+2945 | pub async fn command(text: &str) -> Option<String> {
+     |              ^^^^^^^
+
+warning: methods `voice_instructions` and `delete_ha_phrase_cache` are never used
+    --> core\src\engine.rs:3199:8
+     |
+1204 | impl Engine {
+     | ----------- methods in this implementation
+...
+3199 |     fn voice_instructions(&self, s: &Settings, p: &Profile) -> String {
+     |        ^^^^^^^^^^^^^^^^^^
+...
+5515 |     pub fn delete_ha_phrase_cache(&self, profile: &Profile, phrase: &str) -> bool {
+     |            ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `alarm_ramp_gain` is never used
+    --> core\src\engine.rs:6743:8
+     |
+6743 | pub fn alarm_ramp_gain(elapsed_s: f64, fade_in_s: u16) -> f64 {
+     |        ^^^^^^^^^^^^^^^
+
+warning: method `preview_session_no_failover` is never used
+   --> core\src\voice_preview.rs:451:19
+    |
+349 | impl Engine {
+    | ----------- method in this implementation
+...
+451 |     pub(super) fn preview_session_no_failover(&self, settings: Settings, profile: Profile) -> Arc<dyn Session> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `alice_skill_for` is never used
+   --> core\src\fastcmd.rs:294:8
+    |
+294 | pub fn alice_skill_for(text: &str, yandex_music: bool) -> Option<String> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: function `has_name` is never used
+   --> core\src\fastcmd.rs:366:8
+    |
+366 | pub fn has_name(text: &str) -> bool {
+    |        ^^^^^^^^
+
+warning: function `command_after_lost_name` is never used
+   --> core\src\fastcmd.rs:407:8
+    |
+407 | pub fn command_after_lost_name(text: &str) -> Option<String> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `room` is never read
+   --> core\src\home\mod.rs:133:9
+    |
+121 | pub struct Hooks {
+    |            ----- field in this struct
+...
+133 |     pub room: Arc<dyn Fn() -> String + Send + Sync>,
+    |         ^^^^
+
+warning: methods `me` and `phrases` are never used
+   --> core\src\home\mod.rs:267:8
+    |
+166 | impl Home {
+    | --------- methods in this implementation
+...
+267 |     fn me(&self) -> Option<Arc<Home>> {
+    |        ^^
+...
+473 |     pub fn phrases(&self) -> Vec<String> {
+    |            ^^^^^^^
+
+warning: method `shutdown` is never used
+   --> core\src\home\hci.rs:138:12
+    |
+ 96 | impl Hci {
+    | -------- method in this implementation
+...
+138 |     pub fn shutdown(&self) {
+    |            ^^^^^^^^
+
+warning: constant `IDENTIFY` is never used
+  --> core\src\home\zcl.rs:10:15
+   |
+10 |     pub const IDENTIFY: u16 = 0x0003;
+   |               ^^^^^^^^
+
+warning: method `shutdown` is never used
+   --> core\src\home\zigbee.rs:284:12
+    |
+211 | impl Coordinator {
+    | ---------------- method in this implementation
+...
+284 |     pub fn shutdown(&self) {
+    |            ^^^^^^^^
+
+warning: function `default_palette` is never used
+   --> core\src\led.rs:790:4
+    |
+790 | fn default_palette() -> Palette {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `color_rgbw` is never used
+   --> core\src\led.rs:809:4
+    |
+809 | fn color_rgbw(hex: &str, bright: i64) -> Rgbw {
+    |    ^^^^^^^^^^
+
+warning: function `color` is never used
+   --> core\src\led.rs:822:8
+    |
+822 | pub fn color(hex: &str, bright: i64) -> HashMap<&'static str, f64> {
+    |        ^^^^^
+
+warning: methods `has_mini2_display`, `moods_available`, and `has_system_patterns` are never used
+    --> core\src\led.rs:2625:12
+     |
+2326 | impl Leds {
+     | --------- methods in this implementation
+...
+2625 |     pub fn has_mini2_display(&self) -> bool {
+     |            ^^^^^^^^^^^^^^^^^
+...
+2737 |     pub fn moods_available(&self) -> bool {
+     |            ^^^^^^^^^^^^^^^
+...
+2990 |     pub fn has_system_patterns(&self) -> bool {
+     |            ^^^^^^^^^^^^^^^^^^^
+
+warning: function `ask` is never used
+  --> core\src\llm.rs:91:14
+   |
+91 | pub async fn ask(host:&Host,s:&Settings,p:&Profile,instructions:&str,text:&str,tools:&Tools,defs:Vec<Value>)->R...
+   |              ^^^
+
+warning: function `ask_with_history` is never used
+   --> core\src\llm.rs:101:14
+    |
+101 | pub async fn ask_with_history(host:&Host,s:&Settings,p:&Profile,instructions:&str,history:&[Turn],text:&str,to...
+    |              ^^^^^^^^^^^^^^^^
+
+warning: function `ask_with_history_detail` is never used
+   --> core\src\llm.rs:107:14
+    |
+107 | pub async fn ask_with_history_detail(host:&Host,s:&Settings,p:&Profile,instructions:&str,history:&[Turn],text:...
+    |              ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `rt` is never read
+  --> core\src\cloud_voice.rs:79:5
+   |
+76 | pub struct Voice {
+   |            ----- field in this struct
+...
+79 |     rt: tokio::runtime::Handle,
+   |     ^^
+
+warning: associated function `open` is never used
+   --> core\src\cloud_voice.rs:140:12
+    |
+139 | impl Voice {
+    | ---------- associated function in this implementation
+140 |     pub fn open(
+    |            ^^^^
+
+warning: associated function `open` is never used
+   --> core\src\classic_voice.rs:105:12
+    |
+104 | impl Classic {
+    | ------------ associated function in this implementation
+105 |     pub fn open(rt:&tokio::runtime::Handle,host:Arc<Host>,tools:Arc<Tools>,journal:Arc<Journal>,settings:Setti...
+    |            ^^^^
+
+warning: methods `handle_server_event` and `config` are never used
+   --> core\src\protalk_realtime.rs:785:12
+    |
+275 | impl ProTalkRealtimeSession {
+    | --------------------------- methods in this implementation
+...
+785 |     pub fn handle_server_event(&self, raw: &str) {
+    |            ^^^^^^^^^^^^^^^^^^^
+...
+834 |     pub fn config(&self) -> &ProTalkRealtimeConfig {
+    |            ^^^^^^
+
+warning: function `via_socks` is never used
+  --> core\src\net.rs:56:8
+   |
+56 | pub fn via_socks(socks: &str, user: &str, pass: &str, timeout: Duration) -> Result<reqwest::Client, String> {
+   |        ^^^^^^^^^
+
+warning: method `into_option` is never used
+   --> core\src\plugins\mod.rs:711:12
+    |
+710 | impl CommandOutcome {
+    | ------------------- method in this implementation
+711 |     pub fn into_option(self) -> Option<String> {
+    |            ^^^^^^^^^^^
+
+warning: field `alice` is never read
+   --> core\src\plugins\mod.rs:742:9
+    |
+731 | pub struct Hooks {
+    |            ----- field in this struct
+...
+742 |     pub alice: Box<dyn Fn(String, bool) -> BoxFut<bool> + Send + Sync>,
+    |         ^^^^^
+
+warning: method `command` is never used
+   --> core\src\plugins\mod.rs:838:18
+    |
+776 | impl Runtime {
+    | ------------ method in this implementation
+...
+838 |     pub async fn command(&self, text: &str) -> Option<String> {
+    |                  ^^^^^^^
+
+warning: methods `tools`, `command`, and `command_except` are never used
+    --> core\src\plugins\mod.rs:1802:12
+     |
+1092 | impl Host {
+     | --------- methods in this implementation
+...
+1802 |     pub fn tools(&self) -> Vec<Value> {
+     |            ^^^^^
+...
+1838 |     pub async fn command(&self, text: &str) -> Option<String> {
+     |                  ^^^^^^^
+...
+1842 |     pub async fn command_except(&self, text: &str, skip_id: Option<&str>) -> Option<String> {
+     |                  ^^^^^^^^^^^^^^
+
+warning: constant `SHUTDOWN_WAIT` is never used
+    --> core\src\plugins\mod.rs:2233:11
+     |
+2233 | pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+     |           ^^^^^^^^^^^^^
+
+warning: field `prefix` is never read
+  --> core\src\plugins\install.rs:54:5
+   |
+53 | struct ArchPlan {
+   |        -------- field in this struct
+54 |     prefix: String,
+   |     ^^^^^^
+
+warning: function `unpack` is never used
+   --> core\src\plugins\install.rs:191:8
+    |
+191 | pub fn unpack(raw: &[u8]) -> Result<(BTreeMap<String, Vec<u8>>, Manifest), String> {
+    |        ^^^^^^
+
+warning: method `plugin_rpc` is never used
+   --> core\src\plugins\bridge.rs:247:18
+    |
+245 | impl Host {
+    | --------- method in this implementation
+246 |     /// Обратные вызовы Rust-плагина api 2. Доступно только то, что разрешено манифестом.
+247 |     pub async fn plugin_rpc(&self, m: &Manifest, method: &str, params: Value) -> Result<Value, String> {
+    |                  ^^^^^^^^^^
+
+warning: method `command` is never used
+   --> core\src\plugins\lua.rs:667:18
+    |
+416 | impl Script {
+    | ----------- method in this implementation
+...
+667 |     pub async fn command(&self, text: &str) -> Option<String> {
+    |                  ^^^^^^^
+
+warning: constant `LIVE_RULES` is never used
+  --> core\src\rules.rs:15:11
+   |
+15 | pub const LIVE_RULES: &str = "\n\nТы говоришь через умную колонку в комнате, голосом. Отвечай по-русски, живо и...
+   |           ^^^^^^^^^^
+
+warning: constant `STALE_MUSIC_CALL` is never used
+  --> core\src\rules.rs:19:11
+   |
+19 | pub const STALE_MUSIC_CALL: &str = "Не включаю: в этом разговоре человек ещё ничего не просил, а прошлые просьб...
+   |           ^^^^^^^^^^^^^^^^
+
+warning: function `quiet_threshold` is never used
+   --> core\src\session.rs:660:8
+    |
+660 | pub fn quiet_threshold(mic_boost_db: i64) -> u16 {
+    |        ^^^^^^^^^^^^^^^
+
+warning: function `take_mic_caught_up` is never used
+   --> core\src\session.rs:671:8
+    |
+671 | pub fn take_mic_caught_up(pending: &mut Vec<i16>, limit: usize) -> Vec<i16> {
+    |        ^^^^^^^^^^^^^^^^^^
+
+warning: function `take_mic_caught_up_with` is never used
+   --> core\src\session.rs:675:8
+    |
+675 | pub fn take_mic_caught_up_with(pending: &mut Vec<i16>, limit: usize, quiet_amp: u16) -> Vec<i16> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `voice_volume` and `normalize` are never used
+    --> core\src\settings.rs:1234:12
+     |
+1062 | impl Settings {
+     | ------------- methods in this implementation
+...
+1234 |     pub fn voice_volume(&self) -> i64 {
+     |            ^^^^^^^^^^^^
+...
+1280 |     pub fn normalize(&mut self) {
+     |            ^^^^^^^^^
+
+warning: constant `ALARM_VOICE_ONLY_REPLY` is never used
+  --> core\src\timers.rs:62:11
+   |
+62 | pub const ALARM_VOICE_ONLY_REPLY: &str = "Этот будильник выключается только голосом.";
+   |           ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `format_duration_ru` is never used
+    --> core\src\timers.rs:1214:8
+     |
+1214 | pub fn format_duration_ru(secs: i64) -> String {
+     |        ^^^^^^^^^^^^^^^^^^
+
+warning: constant `PREVIOUS_XHTTP_STREAM_ONE_ERROR` is never used
+  --> core\src\vpn_sub.rs:19:7
+   |
+19 | const PREVIOUS_XHTTP_STREAM_ONE_ERROR: &str =
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `empty` is never used
+  --> core\src\wake.rs:41:12
+   |
+40 | impl Detector {
+   | ------------- associated function in this implementation
+41 |     pub fn empty() -> Self {
+   |            ^^^^^
+
+warning: `jarvis` (bin "jarvis") generated 62 warnings (run `cargo fix --bin "jarvis" -p jarvis` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 11m 09s
+warning: profile package spec `rquickjs-sys` in profile `release` did not match any packages
+   Compiling proc-macro2 v1.0.113
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling serde_core v1.0.230
+   Compiling libc v0.2.192
+   Compiling serde_json v1.0.157
+   Compiling memchr v2.8.4
+   Compiling indexmap v2.15.0
+   Compiling generic-array v0.14.7
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling syn v3.0.12
+   Compiling serde_derive v1.0.230
+   Compiling serde v1.0.230
+   Compiling jarvis-station v0.11.7 (C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\jarvis\station-runtime)
+    Finished `release` profile [optimized] target(s) in 21.90s
+
+================================================================
+  Firmware build succeeded!
+================================================================
+
+  Archive : C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\build\release\station-armv7.zip (8.3 MB)
+  Hashes  : C:\Users\tiuno\Downloads\protalk-station (17)\devices\yandex\build\release\SHA256SUMS
+
+  How to flash this archive:
+    1. Run ProTalkStationSetup-windows-amd64.exe
+    2. On Settings step, click "Select station-*.zip" and pick the archive above
+       (or keep station-*.zip + SHA256SUMS next to the .exe for auto-detect)
+
+
+Press any key to continue . . .

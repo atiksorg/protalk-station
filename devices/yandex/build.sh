@@ -64,6 +64,12 @@ manifest="$out/rust-builds.json"
 printf '{"version":"%s","builds":[' "$VERSION" > "$manifest"
 comma=
 core_assets=
+cargo_lock_flag=
+if [ -f jarvis/Cargo.lock ]; then
+    cargo_lock_flag=--locked
+else
+    echo 'jarvis/Cargo.lock not found; building without --locked to generate it.' >&2
+fi
 for arch in ${STATION_ARCHES:-arm64 armv7}; do
     case "$arch" in
         arm64)
@@ -84,8 +90,8 @@ for arch in ${STATION_ARCHES:-arm64 armv7}; do
     export "CMAKE_TOOLCHAIN_FILE_$env_target=$PWD/scripts/aarch64-musl.cmake" "CMAKE_GENERATOR_$env_target=Ninja"
     export JARVIS_CMAKE_CC="$tools/cc" JARVIS_CMAKE_AR="$tools/ar"
     release="${CARGO_TARGET_DIR:-$PWD/jarvis/target}/$target/release"
-    (cd jarvis && cargo build --locked --release --target "$target" -p jarvis &&
-        cargo build --locked --release --target "$target" -p jarvis-station)
+    (cd jarvis && cargo build $cargo_lock_flag --release --target "$target" -p jarvis &&
+        cargo build $cargo_lock_flag --release --target "$target" -p jarvis-station)
     stage="$tools/$arch"
     mkdir -p "$stage"
     cp "$release/jarvis" "$stage/jarvisd"
