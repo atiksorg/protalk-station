@@ -44,6 +44,8 @@ export function createProfile(base, state) {
   profile.protalk_bot_id ||= "";
   profile.protalk_bot_token = "";
   profile.protalk_ws_url ||= "";
+  profile.protalk_provider ||= "";
+  profile.protalk_voice ||= "";
   profile.protalk_token_set = Boolean(profile.protalk_token_set);
   profile.protalk_bot_token_mask ||= "";
   return profile;
@@ -73,6 +75,8 @@ export function profilePayload(profile, models) {
   payload.protalk_bot_id = (profile.protalk_bot_id || "").trim();
   payload.protalk_bot_token = profile.protalk_bot_token === "__clear__" ? "__clear__" : (profile.protalk_bot_token || "").trim();
   payload.protalk_ws_url = (profile.protalk_ws_url || "").trim();
+  payload.protalk_provider = (profile.protalk_provider || "").trim();
+  payload.protalk_voice = (profile.protalk_voice || "").trim();
   if (profile.engine === "classic") {
     payload.mode = "classic";
     payload.stt_model = models.stt;

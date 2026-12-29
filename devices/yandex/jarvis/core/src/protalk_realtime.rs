@@ -69,6 +69,10 @@ pub struct ProTalkRealtimeConfig {
     pub sample_rate: usize,
     #[serde(default)]
     pub bot_name: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub voice: String,
     #[serde(default = "default_wait_tools")]
     pub wait_tools: bool,
 }
@@ -86,9 +90,10 @@ fn default_wait_tools() -> bool {
 }
 
 impl ProTalkRealtimeConfig {
-    /// Собирает URL `wss://live.pro-talk.ru/ws?botId=...&botToken=...&waitTools=1`.
+    /// Собирает URL `wss://live.pro-talk.ru/ws?botId=...&botToken=...&waitTools=1`
+    /// и при необходимости добавляет `&provider=...` и `&voice=...`.
     /// Никогда не включает Direct Mode (`email` + `role`/`prompt`), чтобы функции бота
-    /// и провайдер из настроек бота (например, BeatAPI) загрузились штатно.
+    /// и настройки карточки бота загрузились штатно.
     pub fn build_ws_url(&self) -> Result<String, String> {
         let bot_id = self.bot_id.trim();
         let bot_token = self.bot_token.trim();
@@ -111,6 +116,16 @@ impl ProTalkRealtimeConfig {
         );
         if self.wait_tools {
             url.push_str("&waitTools=1");
+        }
+        let provider = self.provider.trim();
+        if !provider.is_empty() {
+            url.push_str("&provider=");
+            url.push_str(&url_encode(provider));
+        }
+        let voice = self.voice.trim();
+        if !voice.is_empty() {
+            url.push_str("&voice=");
+            url.push_str(&url_encode(voice));
         }
         Ok(url)
     }
@@ -384,8 +399,10 @@ impl ProTalkRealtimeSession {
         };
 
         log::info!(
-            "protalk: WebSocket открыт (bot_id={}, wait_tools={}, инструментов={})",
+            "protalk: WebSocket открыт (bot_id={}, provider={}, voice={}, wait_tools={}, инструментов={})",
             self.config.bot_id.trim(),
+            if self.config.provider.trim().is_empty() { "default" } else { self.config.provider.trim() },
+            if self.config.voice.trim().is_empty() { "default" } else { self.config.voice.trim() },
             self.config.wait_tools,
             client_tools.len()
         );
@@ -497,6 +514,7 @@ impl ProTalkRealtimeSession {
                             self.set_failure(classify("protalk", Stage::Connect, &msg, None, vpn_blocked()));
                             return Err(msg);
                         }
+                        log::warn!("protalk: сервер закрыл WebSocket (EOF)");
                         return Ok(());
                     };
                     let msg = match frame {
@@ -518,6 +536,7 @@ impl ProTalkRealtimeSession {
                                 .map(|f| (u16::from(f.code), redact_token(&f.reason, &self.config.bot_token)))
                                 .unwrap_or((1000, String::new()));
                             let abnormal = code != 1000 || !reason.is_empty();
+                            log::info!("protalk: сервер прислал Close (code={code}, reason={reason})");
                             if !connected || abnormal {
                                 let err = if reason.is_empty() {
                                     format!("ProTalk закрыл голосовое соединение (код {code})")
@@ -574,6 +593,7 @@ impl ProTalkRealtimeSession {
                                         let _ = ready.try_send(Ok(()));
                                         log::info!("protalk: голосовая сессия подключена (status=connected)");
                                     } else if matches!(status, "disconnected" | "closed") && connected {
+                                        log::warn!("protalk: сервер завершил сессию (status={status})");
                                         return Ok(());
                                     }
                                 }
@@ -890,6 +910,12 @@ impl Session for ProTalkRealtimeSession {
         &self.dialog
     }
 
+    fn speech_onset(&self) {
+        if self.dialog.is_turn_complete() {
+            self.interrupted.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn interrupted(&self) -> bool {
         self.interrupted.swap(false, Ordering::SeqCst)
     }
@@ -911,6 +937,8 @@ mod tests {
             ws_base: DEFAULT_PROTALK_WS_BASE.into(),
             sample_rate: 16000,
             bot_name: "Консультант Михаил".into(),
+            provider: String::new(),
+            voice: String::new(),
             wait_tools: true,
         };
         let url = cfg.build_ws_url().unwrap();
@@ -918,8 +946,29 @@ mod tests {
             url,
             "wss://live.pro-talk.ru/ws?botId=72891&botToken=tok_abc%2F123%2B%3D&waitTools=1"
         );
+        assert!(!url.contains("provider="));
+        assert!(!url.contains("voice="));
         assert!(!url.contains("email="));
         assert!(!url.contains("prompt="));
+    }
+
+    #[test]
+    fn builds_protalk_realtime_ws_url_with_provider_and_voice() {
+        let cfg = ProTalkRealtimeConfig {
+            bot_id: "23141".into(),
+            bot_token: "tok_secret".into(),
+            ws_base: DEFAULT_PROTALK_WS_BASE.into(),
+            sample_rate: 16000,
+            bot_name: "Джарвис".into(),
+            provider: "beatapi".into(),
+            voice: "Algieba".into(),
+            wait_tools: true,
+        };
+        let url = cfg.build_ws_url().unwrap();
+        assert_eq!(
+            url,
+            "wss://live.pro-talk.ru/ws?botId=23141&botToken=tok_secret&waitTools=1&provider=beatapi&voice=Algieba"
+        );
     }
 
     #[test]

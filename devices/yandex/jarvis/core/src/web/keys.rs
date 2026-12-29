@@ -98,6 +98,20 @@ pub async fn protalk_put(State(app): State<App>, Json(v): Json<Value>) -> Respon
         .unwrap_or("")
         .trim()
         .to_string();
+    let provider = obj
+        .get("provider")
+        .or_else(|| obj.get("protalk_provider"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let voice = obj
+        .get("voice")
+        .or_else(|| obj.get("protalk_voice"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     if bot_id.is_empty() || bot_id.len() > 128 || bot_id.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return bad("Укажите корректный bot_id ProTalk (без пробелов)");
@@ -115,6 +129,15 @@ pub async fn protalk_put(State(app): State<App>, Json(v): Json<Value>) -> Respon
     if bot_name.chars().count() > 80 {
         return bad("Имя бота ProTalk — не длиннее 80 символов");
     }
+    if !provider.is_empty()
+        && (provider.len() > 64
+            || !provider.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    {
+        return bad("Некорректный провайдер ProTalk (латиница, цифры, '-', '_' или '.')");
+    }
+    if voice.len() > 128 || voice.chars().any(char::is_control) {
+        return bad("Некорректный голос ProTalk");
+    }
 
     match app.store.update(|s| -> Result<(), std::io::Error> {
         let effective_token = if bot_token.is_empty() {
@@ -131,6 +154,8 @@ pub async fn protalk_put(State(app): State<App>, Json(v): Json<Value>) -> Respon
         if !bot_name.is_empty() {
             s.protalk_bot_name = bot_name.clone();
         }
+        s.protalk_provider = provider.clone();
+        s.protalk_voice = voice.clone();
         s.auto_select_engine("protalk");
         Ok(())
     }) {
@@ -145,6 +170,8 @@ pub async fn protalk_delete(State(app): State<App>) -> Response {
         s.protalk_bot_token.clear();
         s.protalk_ws_url.clear();
         s.protalk_bot_name.clear();
+        s.protalk_provider.clear();
+        s.protalk_voice.clear();
         Ok(())
     }) {
         Ok(()) => ok(),

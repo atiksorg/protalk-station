@@ -13,7 +13,7 @@ pub struct WakeTuning {
     pub min_prob: f32,
 }
 
-/// Пик в пределах 20% от порога, пока детектор готов принять слово.
+/// Пик в пределах 40% от порога, пока детектор готов принять слово.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NearWake {
     pub prob: f32,
@@ -22,7 +22,7 @@ pub struct NearWake {
 
 impl NearWake {
     pub(crate) fn observe(peak: &mut Option<Self>, prob: f32, threshold: f32) {
-        if prob >= threshold * 0.8 && prob < threshold
+        if prob >= threshold * 0.6 && prob < threshold
             && peak.is_none_or(|previous| prob > previous.prob)
         {
             *peak = Some(Self { prob, threshold });

@@ -59,7 +59,11 @@ export function connDefs() {
       about: "Прямой голосовой диалог через live.pro-talk.ru по файлу .protalk или данным бота",
       on: Boolean(protalk.configured),
       state: protalk.configured
-        ? (protalk.bot_name ? `${protalk.bot_name} · #${protalk.bot_id}` : `бот #${protalk.bot_id}`)
+        ? [
+            protalk.bot_name ? `${protalk.bot_name} · #${protalk.bot_id}` : `бот #${protalk.bot_id}`,
+            protalk.provider,
+            protalk.voice,
+          ].filter(Boolean).join(" · ")
         : "не подключено" },
     { id: "chatgpt", plugin: "", group: "voice", mono: "GP", name: "Подписка ChatGPT",
       about: "Голос Джарвиса за счёт подписки Plus или Pro — без оплаты API за минуты",

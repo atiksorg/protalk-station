@@ -87,6 +87,10 @@ impl Default for DoubleTalkDetector {
 impl DoubleTalkDetector {
     pub(super) const KEEP: usize = RATE * 240 / 1000;
 
+    pub(super) fn is_active(&self) -> bool {
+        self.triggered
+    }
+
     #[cfg(test)]
     pub(super) fn is_triggered(&self) -> bool {
         self.triggered
@@ -112,6 +116,16 @@ impl DoubleTalkDetector {
             return false;
         }
 
+        let unconverged_guard = if stats.echo_active && !stats.converged {
+            if stats.erle_db < 3.0 {
+                (f64::from(stats.in_rms) * 1.35).max(800.0)
+            } else {
+                (f64::from(stats.in_rms) * 0.95).max(420.0)
+            }
+        } else {
+            0.0
+        };
+
         for chunk in clean.chunks(RATE / 100) {
             let n = chunk.len();
             let expired = (self.recent.len() + n).saturating_sub(RATE / 50);
@@ -124,8 +138,8 @@ impl DoubleTalkDetector {
             } else {
                 (self.floor * 3.2).max(115.0)
             };
-            if stats.echo_active && !stats.converged {
-                threshold = threshold.max(280.0);
+            if unconverged_guard > 0.0 {
+                threshold = threshold.max(unconverged_guard);
             }
             let active = level > threshold;
             let pulse = active && voiced(&self.recent);
@@ -157,7 +171,9 @@ impl DoubleTalkDetector {
         let strong_unvoiced = (!stats.echo_active || (stats.converged && stats.erle_db >= 10.0))
             && sound >= 100 * ms
             && clean_rms >= (self.floor * 7.0).max(450.0);
-        let confirmed = if human {
+        let confirmed = if unconverged_guard > 0.0 {
+            voice >= 60 * ms && sound >= 80 * ms && clean_rms >= unconverged_guard
+        } else if human {
             (voice >= 40 * ms && sound >= 60 * ms)
                 || (voice >= 30 * ms && sound >= 80 * ms)
                 || strong_unvoiced
@@ -298,5 +314,28 @@ mod tests {
             "floor poisoned by voice: before={baseline}, after={}",
             det.floor()
         );
+    }
+
+    #[test]
+    fn unconverged_speaker_echo_does_not_false_trigger_double_talk() {
+        let mut det = DoubleTalkDetector::default();
+        for i in 0..40 {
+            // Эхо ~450 RMS при развалившемся AEC3 (ERLE 0.2 дБ), как в логах Станции.
+            let leaked_echo: Vec<i16> = (i * 160..(i + 1) * 160).map(|k| speech(k, 900.0)).collect();
+            let stats = CaptureStats {
+                in_rms: 480.0,
+                out_rms: rms(&leaked_echo) as f32,
+                render_rms: 2400.0,
+                erle_db: 0.2,
+                delay_ms: 244,
+                echo_active: true,
+                converged: false,
+            };
+            assert!(
+                !det.observe(&leaked_echo, true, stats),
+                "unconverged echo triggered double-talk on frame {i}"
+            );
+        }
+        assert!(!det.is_active());
     }
 }

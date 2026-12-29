@@ -1,5 +1,6 @@
 <script>
   import SettingSelect from "#components/SettingSelect.svelte";
+  import ProTalkProviderFields from "#components/ServiceEditor/ProTalkProviderFields.svelte";
   import { untrack } from "svelte";
   import { api, tip } from "#helpers/core.js";
   import { parseProTalkConfigFile } from "#helpers/protalk.js";
@@ -29,6 +30,8 @@
     || profile.protalk_token_set
     || (profile.protalk_bot_token && profile.protalk_bot_token !== "__clear__")
     || (profile.protalk_ws_url || "").trim()
+    || (profile.protalk_provider || "").trim()
+    || (profile.protalk_voice || "").trim()
   ));
   const spares = spareAssistants(S.profiles, original.id);
   let subscription = $derived(profile.engine === "chatgpt" || (classic && profile.llm_engine === "chatgpt"));
@@ -88,12 +91,14 @@
     if (!file) return;
     protalkError = "";
     try {
-      const cfg = parseProTalkConfigFile(await file.text());
+      const cfg = await parseProTalkConfigFile(file);
       const patch = {
         protalk_bot_id: cfg.bot_id,
         protalk_bot_token: cfg.bot_token,
         protalk_ws_url: cfg.ws_url || profile.protalk_ws_url || "",
       };
+      if (cfg.provider) patch.protalk_provider = cfg.provider;
+      if (cfg.voice) patch.protalk_voice = cfg.voice;
       if (!profile.name.trim() && cfg.bot_name) patch.name = cfg.bot_name;
       onedit(patch);
     } catch (error) {
@@ -109,6 +114,8 @@
       protalk_bot_id: "",
       protalk_bot_token: "__clear__",
       protalk_ws_url: "",
+      protalk_provider: "",
+      protalk_voice: "",
       protalk_token_set: false,
       protalk_bot_token_mask: "",
     });
@@ -301,6 +308,15 @@
           placeholder={S.protalk?.ws_url || "wss://live.pro-talk.ru/ws"}
           oninput={(event) => onedit({ protalk_ws_url: event.currentTarget.value.trim() })}>
       </div>
+      <ProTalkProviderFields
+        idPrefix="p-protalk"
+        provider={profile.protalk_provider || ""}
+        voice={profile.protalk_voice || ""}
+        inheritedProvider={S.protalk?.provider || ""}
+        inheritedVoice={S.protalk?.voice || ""}
+        onprovider={(protalk_provider) => onedit({ protalk_provider })}
+        onvoice={(protalk_voice) => onedit({ protalk_voice })}
+      />
       {#if hasProfileProTalk}
         <div>
           <button class="btn sm ghost" type="button" onclick={resetProTalkOverride}>Использовать общие настройки</button>

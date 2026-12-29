@@ -279,6 +279,16 @@ pub fn hhmm(v: &str) -> Option<i64> {
     ((0..=23).contains(&h) && (0..=59).contains(&m)).then_some(h * 60 + m)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffectiveProTalk {
+    pub bot_id: String,
+    pub bot_token: String,
+    pub ws_url: String,
+    pub bot_name: String,
+    pub provider: String,
+    pub voice: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -294,6 +304,10 @@ pub struct Profile {
     pub protalk_bot_token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub protalk_ws_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_voice: String,
     /// Пустое значение сохраняет обычный GPT-Live у существующих профилей.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub chatgpt_dot_id: String,
@@ -725,6 +739,10 @@ pub struct Settings {
     pub protalk_ws_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub protalk_bot_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protalk_voice: String,
 
     pub vless: String,
     pub proxy_yandex: bool,
@@ -922,6 +940,8 @@ impl Default for Settings {
             protalk_bot_token: String::new(),
             protalk_ws_url: String::new(),
             protalk_bot_name: String::new(),
+            protalk_provider: String::new(),
+            protalk_voice: String::new(),
             vless: String::new(),
             proxy_yandex: false,
             vpn: BTreeMap::new(),
@@ -1087,7 +1107,7 @@ impl Settings {
     }
 
     /// Итоговые параметры ProTalk для профиля: значения профиля перекрывают глобальные настройки.
-    pub fn effective_protalk(&self, p: &Profile) -> (String, String, String, String) {
+    pub fn effective_protalk(&self, p: &Profile) -> EffectiveProTalk {
         let bot_id = if !p.protalk_bot_id.trim().is_empty() {
             p.protalk_bot_id.trim().to_string()
         } else {
@@ -1110,7 +1130,24 @@ impl Settings {
         } else {
             self.protalk_bot_name.trim().to_string()
         };
-        (bot_id, bot_token, ws_url, bot_name)
+        let provider = if !p.protalk_provider.trim().is_empty() {
+            p.protalk_provider.trim().to_string()
+        } else {
+            self.protalk_provider.trim().to_string()
+        };
+        let voice = if !p.protalk_voice.trim().is_empty() {
+            p.protalk_voice.trim().to_string()
+        } else {
+            self.protalk_voice.trim().to_string()
+        };
+        EffectiveProTalk {
+            bot_id,
+            bot_token,
+            ws_url,
+            bot_name,
+            provider,
+            voice,
+        }
     }
 
     /// Если у активного профиля ещё не выбран голосовой движок, выбрать только что подключённый.
@@ -1560,6 +1597,8 @@ impl Store {
             protalk_bot_token: String,
             protalk_ws_url: String,
             protalk_bot_name: String,
+            protalk_provider: String,
+            protalk_voice: String,
             city: String,
             prompts: Vec<Prompt>,
             active_prompt: String,
@@ -1586,6 +1625,8 @@ impl Store {
             set(&mut s.protalk_bot_token, seed.protalk_bot_token.trim());
             set(&mut s.protalk_ws_url, seed.protalk_ws_url.trim());
             set(&mut s.protalk_bot_name, seed.protalk_bot_name.trim());
+            set(&mut s.protalk_provider, seed.protalk_provider.trim());
+            set(&mut s.protalk_voice, seed.protalk_voice.trim());
             if !seed.elevenlabs_key.is_empty() {
                 s.add_eleven_key(&seed.elevenlabs_key);
             }
@@ -1621,6 +1662,12 @@ impl Store {
                     }
                     if !seed.protalk_bot_name.trim().is_empty() {
                         p.name = seed.protalk_bot_name.trim().into();
+                    }
+                    if !seed.protalk_provider.trim().is_empty() {
+                        p.protalk_provider = seed.protalk_provider.trim().into();
+                    }
+                    if !seed.protalk_voice.trim().is_empty() {
+                        p.protalk_voice = seed.protalk_voice.trim().into();
                     }
                 }
             }

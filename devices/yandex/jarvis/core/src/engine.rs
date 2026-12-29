@@ -789,6 +789,20 @@ fn hides_answer_echo(barge_enabled: bool, answer_sounds: bool) -> bool {
     !barge_enabled && answer_sounds
 }
 
+/// Усиление микрофона во время звучащего ответа колонки:
+/// - `Some(boost_db)` — перебивание голосом уже подтверждено;
+/// - `Some(0)` — AEC3 надёжно сошёлся (ERLE ≥ 10 дБ), отдаём очищенный сигнал без усиления остаточного эха;
+/// - `None` — AEC3 не сошёлся или ERLE низкий: прячем неподавленное эхо тишиной, чтобы не триггерить VAD модели.
+fn playback_voice_boost(stats: CaptureStats, double_talk_active: bool, boost_db: i64) -> Option<i64> {
+    if double_talk_active {
+        Some(boost_db)
+    } else if stats.converged && stats.erle_db >= 10.0 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 /// Копия звука с усилением db (с ограничением по краям шкалы).
 pub fn boost(pcm: &[i16], db: i64) -> Vec<i16> {
     if db <= 0 {
@@ -1176,8 +1190,8 @@ pub fn llm_missing(host: &Host, s: &Settings, p: &Profile) -> String {
 pub fn profile_missing(host: &Host, s: &Settings, p: &Profile) -> String {
     if !p.is_classic() {
         if p.engine == "protalk" {
-            let (bot_id, bot_token, _, _) = s.effective_protalk(p);
-            if bot_id.is_empty() || bot_token.is_empty() {
+            let pt = s.effective_protalk(p);
+            if pt.bot_id.is_empty() || pt.bot_token.is_empty() {
                 return "Настройте ProTalk (bot_id и bot_token) в «Подключениях» или в профиле ассистента".into();
             }
             return String::new();
@@ -1690,6 +1704,7 @@ impl Engine {
                 let mut late: Vec<i16> = Vec::new();
                 let mut last_render_gen: u64 = 0;
                 let mut double_talk = voice_input::DoubleTalkDetector::default();
+                let mut barge_preroll: VecDeque<i16> = VecDeque::with_capacity(RATE * 160 / 1000);
                 // Как у Алисы: слово ищем и в шумоочищенном канале BNR (телевизор, вытяжка — ему не помеха).
                 let bnr_wake = !e.data.join("no-bnr-wake").exists();
                 let mut det_bnr: Option<crate::wake::Detector> = None;
@@ -1785,6 +1800,7 @@ impl Engine {
                         render_chunk.clear();
                         clean.clear();
                         late.clear();
+                        barge_preroll.clear();
                         last_render_gen = 0;
                         if let Some(s) = double_talk.reset() {
                             log::info!(
@@ -1870,7 +1886,7 @@ impl Engine {
                     }
                     let ready = e.listener.ready.load(Ordering::Relaxed);
                     use crate::wake::WakeCondition;
-                    let condition = (training_enabled && ready && enabled && (!busy || live.is_some()))
+                    let condition = (ready && enabled && (!busy || live.is_some()))
                         .then(|| {
                             if e.player.playing() || e.saying.load(Ordering::Relaxed) {
                                 WakeCondition::Reply
@@ -1881,6 +1897,7 @@ impl Engine {
                             }
                         });
                     let tuning = condition
+                        .filter(|_| training_enabled)
                         .and_then(|condition| condition.sensitivity(&e.store))
                         .map(|sensitivity| jarvis_dsp::WakeTuning {
                             sensitivity,
@@ -2020,8 +2037,10 @@ impl Engine {
                         }
                         if mic_muted {
                             let _ = double_talk.reset();
+                            barge_preroll.clear();
                             feed_silence(&*live, raw.len());
                         } else if !clean.is_empty() {
+                            let echo_guard_active = muted_input || proc_stats.echo_active;
                             if closing {
                                 if let Some(s) = double_talk.reset() {
                                     log::info!(
@@ -2029,11 +2048,13 @@ impl Engine {
                                         s.avg_erle_db, s.delay_ms, s.avg_in_rms, s.avg_out_rms, s.triggers
                                     );
                                 }
+                                barge_preroll.clear();
                                 feed_silence(&*live, clean.len());
                             } else if hides_answer_echo(barge_enabled, muted_input) {
                                 let _ = double_talk.reset();
+                                barge_preroll.clear();
                                 feed_silence(&*live, clean.len());
-                            } else if playback_active && barge_enabled {
+                            } else if playback_active && echo_guard_active && barge_enabled {
                                 if double_talk.observe(&clean, e.human_speaking(), proc_stats) {
                                     log::info!(
                                         "перебивание: голос поверх ответа (AEC3+NS, ERLE {:.1} дБ, задержка {} мс, эхо {:.0}→{:.0}{})",
@@ -2043,12 +2064,33 @@ impl Engine {
                                         proc_stats.out_rms,
                                         if e.human_speaking() { ", детектор речи" } else { "" }
                                     );
+                                    if !barge_preroll.is_empty() {
+                                        let preroll: Vec<i16> = barge_preroll.drain(..).collect();
+                                        feed_voice(&*live, &preroll, boost_db);
+                                    }
                                     live.dialog().confirmed_speech(Instant::now());
                                     live.speech_onset();
                                 }
-                                // The detector can interrupt playback, but waiting for it
-                                // must not erase the first consonant of a short command.
-                                feed_voice(&*live, &clean, boost_db);
+                                match playback_voice_boost(proc_stats, double_talk.is_active(), boost_db) {
+                                    Some(effective_boost) => {
+                                        barge_preroll.clear();
+                                        feed_voice(&*live, &clean, effective_boost);
+                                    }
+                                    None => {
+                                        const BARGE_PREROLL_SAMPLES: usize = RATE * 160 / 1000;
+                                        if clean.len() >= BARGE_PREROLL_SAMPLES {
+                                            barge_preroll.clear();
+                                            barge_preroll.extend(&clean[clean.len() - BARGE_PREROLL_SAMPLES..]);
+                                        } else {
+                                            let drop_n = (barge_preroll.len() + clean.len()).saturating_sub(BARGE_PREROLL_SAMPLES);
+                                            if drop_n > 0 {
+                                                barge_preroll.drain(..drop_n);
+                                            }
+                                            barge_preroll.extend(&clean);
+                                        }
+                                        feed_silence(&*live, clean.len());
+                                    }
+                                }
                             } else {
                                 if let Some(s) = double_talk.reset() {
                                     log::info!(
@@ -2056,6 +2098,7 @@ impl Engine {
                                         s.avg_erle_db, s.delay_ms, s.avg_in_rms, s.avg_out_rms, s.triggers
                                     );
                                 }
+                                barge_preroll.clear();
                                 feed_voice(&*live, &clean, boost_db);
                             }
                         }
@@ -2969,7 +3012,7 @@ impl Engine {
         self.cancel_wake_reply_generation();
         self.reset_wake.store(true, Ordering::Relaxed);
         crate::lat::start(wake_at);
-        crate::lat::mark("активация (KWS)");
+        crate::lat::mark(if by_word { "активация (KWS)" } else { "активация (кнопка)" });
         if by_word {
             log::info!("Джарвис: активация ({source} «{wake_phrase}», ассистент «{resolved_profile_name}», уверенность {prob:.2})");
         } else {
@@ -3268,13 +3311,15 @@ impl Engine {
             );
         }
         if p.engine == "protalk" {
-            let (bot_id, bot_token, ws_base, bot_name) = s.effective_protalk(p);
+            let pt = s.effective_protalk(p);
             let cfg = crate::protalk_realtime::ProTalkRealtimeConfig {
-                bot_id,
-                bot_token,
-                ws_base,
+                bot_id: pt.bot_id,
+                bot_token: pt.bot_token,
+                ws_base: pt.ws_url,
                 sample_rate: crate::protalk_realtime::PROTALK_INPUT_RATE,
-                bot_name,
+                bot_name: pt.bot_name,
+                provider: pt.provider,
+                voice: pt.voice,
                 wait_tools: true,
             };
             return crate::protalk_realtime::ProTalkRealtimeSession::open(
@@ -5361,17 +5406,19 @@ impl Engine {
                 None,
             )
         } else if p.engine == "protalk" {
-            let (bot_id, bot_token, ws_base, bot_name) = s.effective_protalk(p);
+            let pt = s.effective_protalk(p);
             crate::protalk_realtime::ProTalkRealtimeSession::open(
                 &self.rt,
                 None,
                 Arc::new(Journal::default()),
                 crate::protalk_realtime::ProTalkRealtimeConfig {
-                    bot_id,
-                    bot_token,
-                    ws_base,
+                    bot_id: pt.bot_id,
+                    bot_token: pt.bot_token,
+                    ws_base: pt.ws_url,
                     sample_rate: crate::protalk_realtime::PROTALK_INPUT_RATE,
-                    bot_name,
+                    bot_name: pt.bot_name,
+                    provider: pt.provider,
+                    voice: pt.voice,
                     wait_tools: false,
                 },
                 Some(self.proxy.clone()),
@@ -6803,6 +6850,32 @@ mod tests {
         assert!(super::hides_answer_echo(false, true));
         assert!(!super::hides_answer_echo(false, false), "команда после слова должна дойти до модели");
         assert!(!super::hides_answer_echo(true, true));
+    }
+
+    #[test]
+    fn playback_voice_boost_hides_unconverged_echo_and_caps_boost_until_barge_in() {
+        let unconverged = super::CaptureStats {
+            erle_db: 0.4,
+            echo_active: true,
+            converged: false,
+            ..Default::default()
+        };
+        let weak_erle = super::CaptureStats {
+            erle_db: 6.5,
+            echo_active: true,
+            converged: true,
+            ..Default::default()
+        };
+        let strong_erle = super::CaptureStats {
+            erle_db: 15.0,
+            echo_active: true,
+            converged: true,
+            ..Default::default()
+        };
+        assert_eq!(super::playback_voice_boost(unconverged, false, 12), None);
+        assert_eq!(super::playback_voice_boost(weak_erle, false, 12), None);
+        assert_eq!(super::playback_voice_boost(strong_erle, false, 12), Some(0));
+        assert_eq!(super::playback_voice_boost(unconverged, true, 12), Some(12));
     }
 
     #[test]

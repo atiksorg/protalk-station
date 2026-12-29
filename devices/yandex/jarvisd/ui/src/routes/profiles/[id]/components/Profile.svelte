@@ -137,6 +137,8 @@
           profile.protalk_token_set = Boolean(stored.protalk_token_set);
           profile.protalk_bot_token_mask = stored.protalk_bot_token_mask || "";
           profile.protalk_ws_url = stored.protalk_ws_url || "";
+          profile.protalk_provider = stored.protalk_provider || "";
+          profile.protalk_voice = stored.protalk_voice || "";
           basics.updateSavedWakeWords(profile.wake_words);
           brain.updateIdle(stored.idle_s);
           brain.updateSttSilence(stored.stt_silence_s);

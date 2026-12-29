@@ -313,6 +313,8 @@ pub async fn state(State(app): State<App>) -> Json<Value> {
             "bot_id": s.protalk_bot_id,
             "bot_name": s.protalk_bot_name,
             "ws_url": protalk_ws,
+            "provider": s.protalk_provider,
+            "voice": s.protalk_voice,
             "token_mask": mask(&s.protalk_bot_token),
         },
         "eleven_keys": eleven, "gemini_keys": gemini, "gemini_pool": gemini_pool_summary, "vpn": vpn,

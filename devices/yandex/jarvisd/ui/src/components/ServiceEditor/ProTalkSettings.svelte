@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { act, api } from "#helpers/core.js";
   import { parseProTalkConfigFile } from "#helpers/protalk.js";
+  import ProTalkProviderFields from "./ProTalkProviderFields.svelte";
   import VpnSwitch from "./VpnSwitch.svelte";
 
   let { state: snapshot, refresh, action } = $props();
@@ -10,6 +11,8 @@
   let botToken = $state("");
   let wsUrl = $state(untrack(() => snapshot.protalk?.ws_url || ""));
   let botName = $state(untrack(() => snapshot.protalk?.bot_name || ""));
+  let provider = $state(untrack(() => snapshot.protalk?.provider || ""));
+  let voice = $state(untrack(() => snapshot.protalk?.voice || ""));
   let error = $state("");
   let busy = $state(false);
   let fileInput = $state();
@@ -39,7 +42,17 @@
       botId = cfg.bot_id;
       wsUrl = cfg.ws_url || wsUrl;
       if (cfg.bot_name) botName = cfg.bot_name;
-      await save(fileInput, cfg, "Конфигурация ProTalk загружена");
+      if (cfg.provider) provider = cfg.provider;
+      if (cfg.voice) voice = cfg.voice;
+      await save(
+        fileInput,
+        {
+          ...cfg,
+          provider: cfg.provider || provider.trim(),
+          voice: cfg.voice || voice.trim(),
+        },
+        "Конфигурация ProTalk загружена"
+      );
     } catch (err) {
       error = err.message || "Не удалось прочитать файл .protalk.";
     } finally {
@@ -65,6 +78,8 @@
         bot_token: token,
         ws_url: wsUrl.trim(),
         bot_name: botName.trim(),
+        provider: provider.trim(),
+        voice: voice.trim(),
       },
       "ProTalk сохранён"
     );
@@ -94,6 +109,15 @@
   <input id="pt-ws-url" type="url" maxlength="512" spellcheck="false" autocomplete="off"
     placeholder="wss://live.pro-talk.ru/ws" bind:value={wsUrl} disabled={busy} />
 </div>
+
+<ProTalkProviderFields
+  idPrefix="pt"
+  {provider}
+  {voice}
+  disabled={busy}
+  onprovider={(next) => (provider = next)}
+  onvoice={(next) => (voice = next)}
+/>
 
 {#if error}<p class="err" role="alert">{error}</p>{/if}
 

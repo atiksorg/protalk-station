@@ -385,6 +385,7 @@ struct Playing {
     queue: Option<SyncSender<Vec<u8>>>,
     pump: Option<thread::JoinHandle<std::io::Result<()>>>,
     exited: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
     low_latency: bool,
     lim: Limiter,
     up: Option<Upsampler>,
@@ -413,6 +414,7 @@ const PLAY_QUEUE_SECS: usize = 60;
 
 impl Drop for Playing {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
         self.exited.store(true, Ordering::Release);
         self.queue.take();
         if matches!(self.child.try_wait(), Ok(None)) {
@@ -574,17 +576,20 @@ impl Player {
         let (tx, rx) = sync_channel::<Vec<u8>>(PLAY_QUEUE_CHUNKS);
         let queued = Arc::new(AtomicUsize::new(0));
         let exited = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
         let pump_reference = (role == crate::bluetooth::AudioRole::Voice && bt_pcm.is_none())
             .then(|| (self.reference.clone(), generation));
         let pump_queued = queued.clone();
         let pump_exited = exited.clone();
+        let pump_stopped = stopped.clone();
         let send_ref = bt_pcm.is_none() && (self.mini1_pcm.is_none() || out != OUT_RATE);
         let pump = thread::Builder::new()
             .name("aplay-pump".into())
             .stack_size(128 * 1024)
-            .spawn(move || pump(stdin, rx, pump_queued, pump_exited, send_ref.then_some(out), pump_reference, out, low_latency))?;
+            .spawn(move || pump(stdin, rx, pump_queued, pump_exited, pump_stopped, send_ref.then_some(out), pump_reference, out, low_latency))?;
         let mut current = self.cur.lock().unwrap();
         if self.generation.load(Ordering::Acquire) != generation {
+            stopped.store(true, Ordering::Release);
             drop(tx);
             {
                 let (lock, _) = &*self.closing;
@@ -603,6 +608,7 @@ impl Player {
             queue: Some(tx),
             pump: Some(pump),
             exited,
+            stopped,
             low_latency,
             lim: Limiter::new(rate),
             up,
@@ -764,7 +770,11 @@ impl Player {
         }
         let status = wait_child(&mut p.child, timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(200)), cancelled)?;
         if !status.success() {
-            if status.code().is_some() && p.low_latency && APLAY_LOW_LATENCY_OK.swap(false, Ordering::Relaxed) {
+            if status.code().is_some()
+                && p.low_latency
+                && !p.stopped.load(Ordering::Acquire)
+                && APLAY_LOW_LATENCY_OK.swap(false, Ordering::Relaxed)
+            {
                 log::warn!("динамик (aplay): параметры -B/-F не приняты, возвращаюсь к стандартному буферу");
             }
             return Err(std::io::Error::other(format!("проигрыватель завершился ({status})")));
@@ -787,6 +797,7 @@ impl Player {
                 let (lock, _) = &*self.closing;
                 *lock.lock().unwrap() += 1;
             }
+            p.stopped.store(true, Ordering::Release);
             p.exited.store(true, Ordering::Release);
             p.queue.take();
             interrupt(&p.child);
@@ -806,6 +817,9 @@ impl Player {
             current.take()
         };
         let Some(mut p) = playing else { return };
+        if now {
+            p.stopped.store(true, Ordering::Release);
+        }
         p.exited.store(true, Ordering::Release);
         p.queue.take();
         if now {
@@ -938,6 +952,7 @@ fn pump(
     rx: Receiver<Vec<u8>>,
     queued: Arc<AtomicUsize>,
     exited: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
     ref_rate: Option<usize>,
     reference: Option<(Arc<Mutex<PlaybackReference>>, u64)>,
     output_rate: usize,
@@ -961,7 +976,11 @@ fn pump(
                 send_vqe_ref_mono(b, rate);
             }
             if let Err(err) = stdin.write_all(b) {
-                if low_latency && chunks_written < 4 && APLAY_LOW_LATENCY_OK.swap(false, Ordering::Relaxed) {
+                if low_latency
+                    && chunks_written < 4
+                    && !stopped.load(Ordering::Acquire)
+                    && APLAY_LOW_LATENCY_OK.swap(false, Ordering::Relaxed)
+                {
                     log::warn!("динамик (aplay): ранний обрыв при буфере 80 мс, переключаюсь на стандартный режим");
                 }
                 return Err(err);

@@ -173,6 +173,7 @@ impl VoiceProcessor {
     /// Сбрасывает очередь референса при новом потоке ответа, сохраняя сходимость AEC3.
     pub fn reset_playback(&mut self) {
         self.render_q.clear();
+        self.echo_frames = 0;
     }
 
     /// Передаёт внешнюю оценку задержки тракта в AEC3 (в миллисекундах).
@@ -289,26 +290,31 @@ impl VoiceProcessor {
 
         let metrics = self.aec3.get_metrics();
         let erle_db = metrics.echo_return_loss_enhancement as f32;
+        let in_rms = if frames_processed > 0 {
+            (in_pow_sum / frames_processed as f32).sqrt()
+        } else {
+            0.0
+        };
+        let out_rms = if frames_processed > 0 {
+            (out_pow_sum / frames_processed as f32).sqrt()
+        } else {
+            0.0
+        };
+        let render_rms = if render_count > 0 {
+            (render_pow_sum / render_count as f32).sqrt()
+        } else {
+            0.0
+        };
+        let converged = erle_db >= 6.0
+            || (self.echo_frames >= 15 && erle_db >= 3.0 && in_rms > 0.0 && out_rms <= in_rms * 0.5);
         CaptureStats {
-            in_rms: if frames_processed > 0 {
-                (in_pow_sum / frames_processed as f32).sqrt()
-            } else {
-                0.0
-            },
-            out_rms: if frames_processed > 0 {
-                (out_pow_sum / frames_processed as f32).sqrt()
-            } else {
-                0.0
-            },
-            render_rms: if render_count > 0 {
-                (render_pow_sum / render_count as f32).sqrt()
-            } else {
-                0.0
-            },
+            in_rms,
+            out_rms,
+            render_rms,
             erle_db,
             delay_ms: metrics.delay_ms,
             echo_active: self.echo_tail_frames > 0,
-            converged: self.echo_frames >= 15 || erle_db >= 6.0,
+            converged,
         }
     }
 
@@ -550,6 +556,31 @@ mod tests {
         assert!(
             speech_out > noise_out * 3.0 && speech_out > 120.0,
             "quiet speech lost: speech_out={speech_out:.1}, noise_out={noise_out:.1}"
+        );
+    }
+
+    #[test]
+    fn unconverged_mismatched_echo_is_not_reported_as_converged() {
+        let mut vp = VoiceProcessor::new();
+        let mut scratch = Vec::with_capacity(FRAME_SAMPLES);
+        let mut last = CaptureStats::default();
+        for f in 0..30 {
+            let mut render = [0i16; FRAME_SAMPLES];
+            let mut capture = [0i16; FRAME_SAMPLES];
+            for i in 0..FRAME_SAMPLES {
+                let n = f * FRAME_SAMPLES + i;
+                render[i] = synth_voice(n, 210.0, 4.0, 5000.0, n as u32) as i16;
+                // Несвязанный по фазе и частоте сигнал: AEC3 не может сойтись.
+                capture[i] = synth_voice(n + 50_000, 145.0, 3.1, 600.0, (n as u32) ^ 0x55AA) as i16;
+            }
+            vp.feed_render(&render);
+            last = vp.process_capture(&capture, &mut scratch, true);
+        }
+        assert!(last.echo_active);
+        assert!(
+            !last.converged,
+            "expected unconverged stats when ERLE={:.2}, in={:.1}, out={:.1}",
+            last.erle_db, last.in_rms, last.out_rms
         );
     }
 }

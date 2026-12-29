@@ -497,6 +497,8 @@ pub async fn profile(State(app): State<App>, Json(mut p): Json<Profile>) -> Resp
         p.protalk_bot_id = p.protalk_bot_id.trim().to_owned();
         p.protalk_bot_token = p.protalk_bot_token.trim().to_owned();
         p.protalk_ws_url = p.protalk_ws_url.trim().to_owned();
+        p.protalk_provider = p.protalk_provider.trim().to_owned();
+        p.protalk_voice = p.protalk_voice.trim().to_owned();
         if p.protalk_bot_id.len() > 128 || p.protalk_bot_id.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return bad("Некорректный ID бота ProTalk");
         }
@@ -509,6 +511,15 @@ pub async fn profile(State(app): State<App>, Json(mut p): Json<Profile>) -> Resp
                 || !(p.protalk_ws_url.starts_with("wss://") || p.protalk_ws_url.starts_with("ws://")))
         {
             return bad("Адрес WebSocket ProTalk должен начинаться с wss:// или ws://");
+        }
+        if !p.protalk_provider.is_empty()
+            && (p.protalk_provider.len() > 64
+                || !p.protalk_provider.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        {
+            return bad("Некорректный провайдер ProTalk (латиница, цифры, '-', '_' или '.')");
+        }
+        if p.protalk_voice.len() > 128 || p.protalk_voice.chars().any(char::is_control) {
+            return bad("Некорректный голос ProTalk");
         }
     }
     if p.engine == "gemini" || (p.is_classic() && p.llm_engine == "gemini") {

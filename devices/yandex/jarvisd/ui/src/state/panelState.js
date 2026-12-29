@@ -192,8 +192,13 @@ export function readSidebar(state) {
     const parts = [];
     if (wakes.length) parts.push(wakes.map((w) => `«${w}»`).join(", "));
     parts.push(engineName(p));
-    if (p.engine === "protalk" && (p.protalk_bot_id || state.protalk?.bot_id)) {
-      parts.push(`#${p.protalk_bot_id || state.protalk.bot_id}`);
+    if (p.engine === "protalk") {
+      const botId = p.protalk_bot_id || state.protalk?.bot_id;
+      const ptProvider = p.protalk_provider || state.protalk?.provider;
+      const ptVoice = p.protalk_voice || state.protalk?.voice;
+      if (botId) parts.push(`#${botId}`);
+      if (ptProvider) parts.push(ptProvider);
+      if (ptVoice) parts.push(ptVoice);
     } else if (sideVoice) {
       parts.push(sideVoice);
     }
