@@ -70,6 +70,9 @@
   let submitting = $state(false);
   let backup = $state(null);
   let checkingBackup = $state(false);
+  let firmware = $state(null);
+  let checkingFirmware = $state(false);
+  let speakerArch = $derived($selectedSpeaker?.arch || "");
   let nowTick = $state(Date.now());
 
   const clockTimer = setInterval(() => {
@@ -95,6 +98,7 @@
     tzAttention = false;
     error = "";
     backup = null;
+    firmware = null;
   });
 
   function onTimeZoneChange() {
@@ -147,9 +151,37 @@
     }
   }
 
+  async function pickFirmware(event) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || checkingFirmware || submitting) return;
+    error = "";
+    checkingFirmware = true;
+    try {
+      const inspected = await upload("/api/payload/inspect", file);
+      if (speakerArch && inspected.arch !== speakerArch) {
+        firmware = null;
+        error = `Выбран архив для ${inspected.arch}, а эта колонка — ${speakerArch}. Выберите station-${speakerArch}.zip`;
+        return;
+      }
+      firmware = { ...inspected, name: file.name };
+    } catch (failure) {
+      firmware = null;
+      error = failure.message;
+    } finally {
+      checkingFirmware = false;
+    }
+  }
+
+  function clearFirmware() {
+    firmware = null;
+    error = "";
+  }
+
   async function install(event) {
     event.preventDefault();
-    if (submitting || checkingBackup || !adbAddress) return;
+    if (submitting || checkingBackup || checkingFirmware || !adbAddress) return;
 
     error = "";
     tzAttention = false;
@@ -185,6 +217,7 @@
         password,
         timezone,
         backup_id: backup?.id ?? "",
+        payload_id: firmware?.id ?? "",
       });
       password = "";
       confirmation = "";
@@ -294,6 +327,21 @@
       <label class={["btn", styles.backupBtn]}>
         {checkingBackup ? "Проверяю файл…" : "Выбрать файл бэкапа (.zip)…"}
         <input id="backup-file" type="file" accept=".zip,application/zip" disabled={submitting || checkingBackup} onchange={pickBackup}>
+      </label>
+    {/if}
+  </div>
+
+  <div class={styles.field}>
+    <label for="firmware-file">Файл прошивки (необязательно)</label>
+    {#if firmware}
+      <div class={styles.backupBox}>
+        <span>{firmware.name || `station-${firmware.arch}.zip`} · {firmware.arch} · {firmware.size_mb} МБ</span>
+        <button class="btn ghost" type="button" onclick={clearFirmware} disabled={submitting}>Убрать</button>
+      </div>
+    {:else}
+      <label class={["btn", styles.backupBtn]}>
+        {checkingFirmware ? "Проверяю архив прошивки…" : `Выбрать ${speakerArch ? `station-${speakerArch}.zip` : "архив прошивки (.zip)"}…`}
+        <input id="firmware-file" type="file" accept=".zip,application/zip" disabled={submitting || checkingFirmware} onchange={pickFirmware}>
       </label>
     {/if}
   </div>

@@ -120,6 +120,13 @@ struct StagedBackup {
     files: Vec<(String, Vec<u8>)>,
 }
 
+#[derive(Clone)]
+struct StagedPayload {
+    id: String,
+    arch: String,
+    bytes: Vec<u8>,
+}
+
 struct Setup {
     token: String,
     address: SocketAddr,
@@ -127,6 +134,7 @@ struct Setup {
     protalk: Option<ProTalkInstallPayload>,
     job: Mutex<Job>,
     staged_backup: Mutex<Option<StagedBackup>>,
+    staged_payload: Mutex<Option<StagedPayload>>,
     adb: tokio::sync::OnceCell<PathBuf>,
     scanning: tokio::sync::Mutex<()>,
 }
@@ -248,6 +256,8 @@ struct Install {
     timezone: String,
     #[serde(default)]
     backup_id: String,
+    #[serde(default)]
+    payload_id: String,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +313,7 @@ pub async fn run(
         protalk,
         job: Mutex::default(),
         staged_backup: Mutex::default(),
+        staged_payload: Mutex::default(),
         adb: tokio::sync::OnceCell::new(),
         scanning: tokio::sync::Mutex::new(()),
     });
@@ -316,6 +327,10 @@ pub async fn run(
         .route(
             "/api/backup/inspect",
             post(inspect_backup).layer(DefaultBodyLimit::max(MAX_ZIP + 1)),
+        )
+        .route(
+            "/api/payload/inspect",
+            post(inspect_payload).layer(DefaultBodyLimit::max(MAX_PAYLOAD + 1)),
         )
         .route("/api/uninstall", post(uninstall))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
@@ -811,6 +826,34 @@ async fn inspect_backup(State(app): State<App>, body: Bytes) -> Response {
     reply(StatusCode::OK, summary)
 }
 
+async fn inspect_payload(State(app): State<App>, body: Bytes) -> Response {
+    let raw = body.to_vec();
+    let size = raw.len();
+    let parsed = tokio::task::spawn_blocking(move || {
+        let info = parse_and_verify_payload(&raw)?;
+        Ok::<_, String>((info, raw))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    let ((arch, files), bytes) = match parsed {
+        Ok(v) => v,
+        Err(error) => return bad(error),
+    };
+    let id = match token() {
+        Ok(id) => id,
+        Err(error) => return bad(error),
+    };
+    let summary = json!({
+        "id": id,
+        "arch": arch,
+        "files": files,
+        "size_mb": ((size as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+    });
+    *app.staged_payload.lock().unwrap() = Some(StagedPayload { id, arch, bytes });
+    reply(StatusCode::OK, summary)
+}
+
 async fn restore(
     State(app): State<App>,
     input: Result<Json<Restore>, JsonRejection>,
@@ -937,6 +980,60 @@ fn get_staged_backup(app: &Setup, id: &str) -> Result<StagedBackup, String> {
         return Err("Выбранный бэкап больше не загружен — выберите файл заново".into());
     };
     Ok(staged.clone())
+}
+
+fn get_staged_payload(app: &Setup, id: &str) -> Result<StagedPayload, String> {
+    if id.is_empty() {
+        return Err("Не выбран файл прошивки".into());
+    }
+    let guard = app.staged_payload.lock().unwrap();
+    let Some(staged) = guard.as_ref().filter(|p| p.id == id) else {
+        return Err("Выбранный файл прошивки больше не загружен — выберите его заново".into());
+    };
+    Ok(staged.clone())
+}
+
+fn detect_elf_arch(header: &[u8]) -> Option<&'static str> {
+    if header.len() < 20 || &header[..4] != b"\x7fELF" {
+        return None;
+    }
+    let class = header[4];
+    let machine = u16::from_le_bytes([header[18], header[19]]);
+    match (class, machine) {
+        (1, 40) => Some("armv7"),
+        (2, 183) => Some("arm64"),
+        _ => None,
+    }
+}
+
+fn parse_and_verify_payload(raw: &[u8]) -> Result<(String, usize), String> {
+    if raw.len() > MAX_PAYLOAD {
+        return Err(format!("Файл прошивки больше {} МБ", MAX_PAYLOAD >> 20));
+    }
+    let mut arch: Option<&'static str> = None;
+    let mut count = 0usize;
+    package_entries(Cursor::new(raw), |name, mut entry| {
+        count += 1;
+        if name == "jarvisd" {
+            let mut hdr = [0u8; 20];
+            entry
+                .read_exact(&mut hdr)
+                .map_err(|_| "Файл jarvisd в архиве повреждён".to_string())?;
+            arch = detect_elf_arch(&hdr);
+        }
+        Ok(())
+    })
+    .map_err(|e| {
+        if e.contains("invalid Zip") {
+            "Это не zip-архив прошивки (ожидается station-armv7.zip или station-arm64.zip)".into()
+        } else {
+            e
+        }
+    })?;
+    let Some(arch) = arch else {
+        return Err("В архиве jarvisd собран под неподходящую архитектуру".into());
+    };
+    Ok((arch.to_string(), count))
 }
 
 fn parse_and_verify_backup(
@@ -1370,6 +1467,11 @@ async fn install_on(app: &Setup, input: Install) -> Result<String, String> {
     } else {
         Some(get_staged_backup(app, &input.backup_id)?)
     };
+    let custom_payload = if input.payload_id.is_empty() {
+        None
+    } else {
+        Some(get_staged_payload(app, &input.payload_id)?)
+    };
     app.log("Подключаюсь к выбранной колонке…");
     let mut sp = app.inspect(target).await?;
     if !sp.problems.is_empty() {
@@ -1388,7 +1490,23 @@ async fn install_on(app: &Setup, input: Install) -> Result<String, String> {
         return Err("Пароль панели должен содержать от 6 до 72 байт".into());
     }
     app.log(&format!("Определена архитектура колонки: {}", sp.arch));
-    let bytes = payload(app, &sp.arch).await?;
+    let bytes = match custom_payload {
+        Some(staged) => {
+            if staged.arch != sp.arch {
+                return Err(format!(
+                    "Выбран архив для {}, а эта колонка — {}. Выберите station-{}.zip",
+                    staged.arch, sp.arch, sp.arch
+                ));
+            }
+            app.log(&format!(
+                "Использую выбранный файл прошивки ({}, {:.1} МБ)",
+                staged.arch,
+                staged.bytes.len() as f64 / 1_048_576.0
+            ));
+            staged.bytes
+        }
+        None => payload(app, &sp.arch).await?,
+    };
     let files = package_sizes(Cursor::new(&bytes))?;
     sp.check_space(&files)?;
     if let Some(need) = sp.need_mb {
@@ -2281,6 +2399,29 @@ mod mic_and_script_tests {
         assert_eq!(seeded["protalk_bot_token"], "sec_token");
         assert_eq!(seeded["protalk_ws_url"], "wss://live.pro-talk.ru/ws");
         assert_eq!(seeded["protalk_bot_name"], "Дом");
+    }
+
+    #[test]
+    fn detects_payload_elf_arch_and_rejects_invalid_archives() {
+        let mut armv7_hdr = [0u8; 20];
+        armv7_hdr[..4].copy_from_slice(b"\x7fELF");
+        armv7_hdr[4] = 1;
+        armv7_hdr[18..20].copy_from_slice(&40u16.to_le_bytes());
+        assert_eq!(detect_elf_arch(&armv7_hdr), Some("armv7"));
+
+        let mut arm64_hdr = [0u8; 20];
+        arm64_hdr[..4].copy_from_slice(b"\x7fELF");
+        arm64_hdr[4] = 2;
+        arm64_hdr[18..20].copy_from_slice(&183u16.to_le_bytes());
+        assert_eq!(detect_elf_arch(&arm64_hdr), Some("arm64"));
+
+        let mut x86_hdr = [0u8; 20];
+        x86_hdr[..4].copy_from_slice(b"\x7fELF");
+        x86_hdr[4] = 2;
+        x86_hdr[18..20].copy_from_slice(&62u16.to_le_bytes());
+        assert_eq!(detect_elf_arch(&x86_hdr), None);
+
+        assert!(parse_and_verify_payload(b"not a zip").is_err());
     }
 }
 

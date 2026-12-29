@@ -133,13 +133,27 @@ Set-ItemProperty -Path "HKCU:\Software\Classes\ProTalkStation.Config\shell\open\
 
 ---
 
-## 4. Сборка прошивки Яндекс Колонки из Windows (`build.ps1`)
+## 4. Сборка прошивки Яндекс Колонки из Windows (`build-firmware.bat` / `build.ps1`)
 
 Этот шаг нужен только если вы меняли Rust-код самой прошивки (`devices/yandex/jarvis/core`) или локальной веб-панели колонки (`devices/yandex/jarvisd/ui`).
 
-### Дополнительные инструменты для кросс-компиляции ARM
+### Быстрая автоматическая сборка прошивки (рекомендуется)
 
-Установите и добавьте в `PATH`:
+В папке `devices\yandex` лежат готовые скрипты **`build-firmware.bat`** и **`build-firmware.ps1`**:
+
+- **Самый простой способ:** дважды кликните по **`devices\yandex\build-firmware.bat`**.
+  Скрипт спросит модель колонки / архитектуру (`armv7` — Станция Миди, `arm64` — Лайт/Мини/Станция 2/3/Стрит, либо обе сразу), сам проверит и установит недостающие инструменты (**Node.js 22+**, **Rust + ARM-таргеты**, **Zig**, **CMake**, **Ninja**, **Python 3**, **LLVM**), соберёт панель и упакует `station-armv7.zip` / `station-arm64.zip`.
+- **Тихая сборка из PowerShell только под `armv7`:**
+  ```powershell
+  cd devices\yandex
+  .\build-firmware.bat -NonInteractive -Arch armv7
+  ```
+
+Готовый файл `station-<arch>.zip` появится в `devices\yandex\build\release\`. Его можно выбрать прямо в окне установщика `ProTalkStationSetup-windows-amd64.exe` на шаге **«Настройки» → «Файл прошивки»** (или скопировать вместе с `SHA256SUMS` рядом с `.exe`).
+
+### Ручная сборка через `build.ps1`
+
+Если хотите поставить инструменты вручную, добавьте в `PATH`:
 
 - **Zig 0.15.x** (`zig`) — кросс-компилятор C/линковщик для musl/glibc
 - **CMake** (`cmake`) и **Ninja** (`ninja`)
@@ -153,9 +167,7 @@ rustup update stable
 rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf armv7-unknown-linux-gnueabihf
 ```
 
-### Запуск полной сборки
-
-Из папки `devices\yandex`:
+Запуск из папки `devices\yandex`:
 
 ```powershell
 npm install
@@ -166,10 +178,10 @@ $env:REPO = "atiksorg/protalk-station"
 .\build.ps1
 ```
 
-Чтобы собрать прошивку только под одну архитектуру (например, только 64-битные колонки `arm64`):
+Чтобы собрать прошивку только под одну архитектуру (например, только 64-битные колонки `arm64` или только `armv7`):
 
 ```powershell
-$env:STATION_ARCHES = "arm64"
+$env:STATION_ARCHES = "armv7"
 .\build.ps1
 ```
 
